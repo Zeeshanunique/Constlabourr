@@ -15,7 +15,7 @@ import { FormField } from '@/components/shared/FormField';
 import { formStyles } from '@/components/shared/form-styles';
 import { MaterialIcons } from '@expo/vector-icons';
 import { projectId } from '@/utils/supabase/info';
-import { useRoute } from '@react-navigation/native';
+import { useRoute, useFocusEffect } from '@react-navigation/native';
 import Toast from 'react-native-toast-message';
 import Svg, { Circle, Line } from 'react-native-svg';
 import { colors, shadows, radii } from '@/styles/theme';
@@ -126,6 +126,7 @@ export function SitesTab({ accessToken }: SitesTabProps) {
   const [sites, setSites] = useState<Site[]>([]);
   const [foremen, setForemen] = useState<Foreman[]>([]);
   const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingSite, setEditingSite] = useState<Site | null>(null);
 
@@ -137,20 +138,14 @@ export function SitesTab({ accessToken }: SitesTabProps) {
     foremanId: '',
   });
 
-  useEffect(() => {
-    if (token) {
-      fetchSites();
-      fetchForemen();
-    }
-  }, [token]);
-
-  const fetchSites = async () => {
-    if (!token) return;
+  const fetchSites = useCallback(async () => {
+    const activeToken = tokenRef.current;
+    if (!activeToken) return;
     setLoading(true);
     try {
       const response = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/sites`,
-        { headers: { Authorization: `Bearer ${token}` } }
+        { headers: { Authorization: `Bearer ${activeToken}` } }
       );
       const data = await response.json();
       setSites(data.sites || []);
@@ -160,40 +155,59 @@ export function SitesTab({ accessToken }: SitesTabProps) {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  const fetchForemen = async () => {
-    if (!token) return;
+  const fetchForemen = useCallback(async () => {
+    const activeToken = tokenRef.current;
+    if (!activeToken) return;
     try {
       const response = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/foremen`,
-        { headers: { Authorization: `Bearer ${token}` } }
+        { headers: { Authorization: `Bearer ${activeToken}` } }
       );
       const data = await response.json();
       setForemen(data.foremen || []);
     } catch (error) {
       console.error('Error fetching foremen:', error);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (token) {
+      fetchSites();
+      fetchForemen();
+    }
+  }, [token, fetchSites, fetchForemen]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (tokenRef.current) {
+        fetchSites();
+        fetchForemen();
+      }
+    }, [fetchSites, fetchForemen])
+  );
 
   const handleSubmit = async () => {
     const currentToken = tokenRef.current;
     if (!currentToken) return;
 
-    if (!formData.name.trim()) {
+    const cleanName = (formData.name || '').trim();
+    const cleanAddress = (formData.address || '').trim();
+    if (!cleanName) {
       Toast.show({ type: 'error', text1: 'Validation Error', text2: 'Please enter site project name' });
       return;
     }
-    if (!formData.address.trim()) {
+    if (!cleanAddress) {
       Toast.show({ type: 'error', text1: 'Validation Error', text2: 'Please enter site location address' });
       return;
     }
 
-    setLoading(true);
+    setSubmitting(true);
     try {
       const siteData = {
-        name: formData.name.trim(),
-        address: formData.address.trim(),
+        name: cleanName,
+        address: cleanAddress,
         startDate: formData.startDate || null,
         endDate: formData.endDate || null,
         foremanId: formData.foremanId || null,
@@ -239,11 +253,11 @@ export function SitesTab({ accessToken }: SitesTabProps) {
 
       setIsModalOpen(false);
       resetForm();
-      fetchSites();
+      await Promise.all([fetchSites(), fetchForemen()]);
     } catch (error: any) {
       Toast.show({ type: 'error', text1: 'Operation Failed', text2: error.message || 'Operation failed' });
     } finally {
-      setLoading(false);
+      setSubmitting(false);
     }
   };
 
@@ -279,17 +293,24 @@ export function SitesTab({ accessToken }: SitesTabProps) {
     );
   }, [token]);
 
+  const handleOpenAddModal = useCallback(() => {
+    resetForm();
+    fetchForemen();
+    setIsModalOpen(true);
+  }, [fetchForemen]);
+
   const handleEdit = useCallback((site: Site) => {
     setEditingSite(site);
     setFormData({
-      name: site.name,
+      name: site.name || '',
       address: site.address || '',
       startDate: site.startDate || '',
       endDate: site.endDate || '',
       foremanId: site.foremanId || '',
     });
+    fetchForemen();
     setIsModalOpen(true);
-  }, []);
+  }, [fetchForemen]);
 
   const resetForm = () => {
     setFormData({
@@ -340,10 +361,7 @@ export function SitesTab({ accessToken }: SitesTabProps) {
           </View>
           <TouchableOpacity
             style={styles.addSiteButton}
-            onPress={() => {
-              resetForm();
-              setIsModalOpen(true);
-            }}
+            onPress={handleOpenAddModal}
             activeOpacity={0.85}
           >
             <MaterialIcons name="add-location-alt" size={16} color="#FFFFFF" />
@@ -404,10 +422,7 @@ export function SitesTab({ accessToken }: SitesTabProps) {
                     : 'Tap below to register your first construction site.'
                 }
                 actionLabel={`+ ${t('sites.addSite')}`}
-                onAction={() => {
-                  resetForm();
-                  setIsModalOpen(true);
-                }}
+                onAction={handleOpenAddModal}
               />
             }
           />
@@ -416,13 +431,13 @@ export function SitesTab({ accessToken }: SitesTabProps) {
 
       <FormModal
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
+        onClose={() => { setIsModalOpen(false); resetForm(); }}
         title={editingSite ? t('sites.editSite') : t('sites.addSite')}
         subtitle={t('sites.directorySubtitle')}
         submitLabel={editingSite ? t('common.save') : t('sites.addSite')}
         onSubmit={handleSubmit}
-        loading={loading}
-        submitDisabled={!formData.name.trim() || !formData.address.trim()}
+        loading={submitting}
+        submitDisabled={!(formData.name || '').trim() || !(formData.address || '').trim()}
       >
         <Text style={formStyles.sectionHeader}>
           {language === 'hi' ? 'साइट की जानकारी' : language === 'bn' ? 'সাইটের তথ্য' : 'Site Information'}
@@ -453,7 +468,7 @@ export function SitesTab({ accessToken }: SitesTabProps) {
           value={formData.foremanId}
           onChangeText={(val) => setFormData({ ...formData, foremanId: val })}
           selectOptions={[
-            { label: '-', value: '' },
+            { label: 'Unassigned (No Foreman)', value: '' },
             ...foremanOptions,
           ]}
           placeholder={t('sites.selectForemanPlaceholder')}

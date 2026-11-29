@@ -335,7 +335,7 @@ export async function getAcceptancesByContractor(contractorId: string) {
 
 // ---- Mappers ----
 export function mapProfile(r: any) {
-  return { id: r.id, email: r.email, name: r.name, role: r.role, phone: r.phone, aadhaarHash: r.aadhaar_hash, bankDetails: r.bank_details, skillLevel: r.skill_level, dailyWage: Number(r.daily_wage), overtimeRate: Number(r.overtime_rate || 0), messCharge: Number(r.mess_charge), contractorId: r.contractor_id, siteId: r.site_id, status: r.status, upiId: r.upi_id, deviceSessionId: r.device_session_id, createdAt: r.created_at, updatedAt: r.updated_at };
+  return { id: r.id, email: r.email, name: r.name, role: r.role, phone: r.phone, aadhaarHash: r.aadhaar_hash, bankDetails: r.bank_details, skillLevel: r.skill_level, dailyWage: Number(r.daily_wage || 0), overtimeRate: Number(r.overtime_rate || 0), messCharge: Number(r.mess_charge || 0), contractorId: r.contractor_id, siteId: r.site_id, status: r.status, upiId: r.upi_id, createdAt: r.created_at, updatedAt: r.updated_at };
 }
 
 function unmapProfile(p: any) {
@@ -344,20 +344,18 @@ function unmapProfile(p: any) {
   if (p.email !== undefined) row.email = p.email ? p.email.trim().toLowerCase() : null;
   if (p.name !== undefined) row.name = p.name;
   if (p.role !== undefined) row.role = p.role;
-  if (p.phone !== undefined) row.phone = p.phone ? p.phone.replace(/\D/g, '').slice(0, 10) : null;
+  if (p.phone !== undefined) row.phone = p.phone ? normalizePhoneNumber(p.phone) : null;
   if (p.aadhaarHash !== undefined) row.aadhaar_hash = p.aadhaarHash;
   if (p.bankDetails !== undefined) row.bank_details = p.bankDetails;
   if (p.skillLevel !== undefined) row.skill_level = p.skillLevel;
   if (p.dailyWage !== undefined) row.daily_wage = p.dailyWage;
   if (p.overtimeRate !== undefined) row.overtime_rate = p.overtimeRate;
   if (p.messCharge !== undefined) row.mess_charge = p.messCharge;
-  if (p.contractorId !== undefined) row.contractor_id = p.contractorId;
-  if (p.siteId !== undefined) row.site_id = p.siteId;
+  if (p.contractorId !== undefined) row.contractor_id = p.contractorId || null;
+  if (p.siteId !== undefined) row.site_id = p.siteId || null;
   if (p.status !== undefined) row.status = p.status;
   if (p.upiId !== undefined) row.upi_id = p.upiId;
   if (p.upi_id !== undefined) row.upi_id = p.upi_id;
-  if (p.deviceSessionId !== undefined) row.device_session_id = p.deviceSessionId;
-  if (p.device_session_id !== undefined) row.device_session_id = p.device_session_id;
   if (p.createdAt !== undefined) row.created_at = p.createdAt;
   if (p.updatedAt !== undefined) row.updated_at = p.updatedAt;
   return row;
@@ -370,12 +368,12 @@ export function mapSite(r: any) {
 function unmapSite(s: any) {
   const row: any = {};
   if (s.id !== undefined) row.id = s.id;
-  if (s.contractorId !== undefined) row.contractor_id = s.contractorId;
+  if (s.contractorId !== undefined) row.contractor_id = s.contractorId || null;
   if (s.name !== undefined) row.name = s.name;
   if (s.address !== undefined) row.address = s.address;
-  if (s.startDate !== undefined) row.start_date = s.startDate;
-  if (s.endDate !== undefined) row.end_date = s.endDate;
-  if (s.foremanId !== undefined) row.foreman_id = s.foremanId;
+  if (s.startDate !== undefined) row.start_date = s.startDate || null;
+  if (s.endDate !== undefined) row.end_date = s.endDate || null;
+  if (s.foremanId !== undefined) row.foreman_id = s.foremanId || null;
   if (s.geoFence !== undefined) row.geo_fence = s.geoFence;
   if (s.status !== undefined) row.status = s.status;
   if (s.createdAt !== undefined) row.created_at = s.createdAt;

@@ -92,13 +92,11 @@ export function ModernContractorDashboard({ accessToken }: ContractorDashboardPr
   const fetchSites = async () => {
     if (!token) return;
     try {
-      const localDeviceSessionId = await AsyncStorage.getItem('@constlabour_device_session_id');
       const response = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/sites`,
         {
           headers: {
             Authorization: `Bearer ${token}`,
-            ...(localDeviceSessionId ? { 'x-device-session-id': localDeviceSessionId } : {}),
           },
         }
       );
@@ -122,14 +120,12 @@ export function ModernContractorDashboard({ accessToken }: ContractorDashboardPr
     const currentSiteId = siteIdParam !== undefined ? siteIdParam : selectedSiteId;
     setLoading(true);
     try {
-      const localDeviceSessionId = await AsyncStorage.getItem('@constlabour_device_session_id');
       const query = currentSiteId && currentSiteId !== 'all' ? `?siteId=${currentSiteId}` : '';
       const response = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/dashboard/stats${query}`,
         {
           headers: {
             Authorization: `Bearer ${token}`,
-            ...(localDeviceSessionId ? { 'x-device-session-id': localDeviceSessionId } : {}),
           },
         }
       );

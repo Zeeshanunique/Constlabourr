@@ -158,77 +158,6 @@ export default function App() {
     };
   }, []);
 
-  // 4. Realtime Single-Device Guard & Periodic Session Heartbeat
-  useEffect(() => {
-    if (!user?.id) return;
-
-    // A. Realtime subscription to profiles table for immediate single-device logout
-    const channel = supabase
-      .channel(`profile_device_guard_${user.id}`)
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'profiles',
-          filter: `id=eq.${user.id}`,
-        },
-        async (payload: any) => {
-          const newSessionId = payload?.new?.device_session_id;
-          const localSessionId = await AsyncStorage.getItem('@constlabour_device_session_id');
-          if (newSessionId && localSessionId && newSessionId !== localSessionId) {
-            console.warn('Realtime guard: Another device logged in. Terminating session.');
-            await handleUnauthorized(
-              'Your ConstLabour account was logged in from another device. For your security, you have been redirected to the login screen.'
-            );
-          }
-        }
-      )
-      .subscribe();
-
-    // B. Periodic Heartbeat (every 10 seconds when app is in foreground)
-    const heartbeatInterval = setInterval(async () => {
-      if (AppState.currentState !== 'active') return;
-      try {
-        const localSessionId = await AsyncStorage.getItem('@constlabour_device_session_id');
-        if (!localSessionId) return;
-
-        // Query profiles table for device_session_id
-        const { data: profile, error } = await supabase
-          .from('profiles')
-          .select('device_session_id')
-          .eq('id', user.id)
-          .maybeSingle();
-
-        if (error) {
-          if (error.code === 'PGRST301' || error.message?.includes('JWT') || error.message?.includes('Unauthorized')) {
-            console.warn('Heartbeat: Session invalid/expired.');
-            await handleUnauthorized('Your session has expired. Please log in again.');
-          }
-          return;
-        }
-
-        if (
-          profile?.device_session_id &&
-          localSessionId &&
-          profile.device_session_id !== localSessionId
-        ) {
-          console.warn('Heartbeat: Device mismatch. Another device logged in.');
-          await handleUnauthorized(
-            'Your ConstLabour account was logged in from another device. For your security, you have been redirected to the login screen.'
-          );
-        }
-      } catch (err) {
-        console.error('Heartbeat check error:', err);
-      }
-    }, 10000);
-
-    return () => {
-      supabase.removeChannel(channel);
-      clearInterval(heartbeatInterval);
-    };
-  }, [user?.id]);
-
   const triggerBiometricUnlock = async () => {
     try {
       setIsAuthenticating(true);
@@ -278,104 +207,19 @@ export default function App() {
     }
   };
 
-  const takeOverSession = async (token?: string, userId?: string) => {
+  const fetchUserProfile = async (token: string, isSilentCheck = false) => {
     try {
-      let jwt = token || accessToken;
-      if (!jwt) {
-        const { data: { session } } = await supabase.auth.getSession();
-        jwt = session?.access_token || null;
-      }
-      if (!jwt) throw new Error('No active authentication session found');
-
-      const newSessionId = 'dev_' + Math.random().toString(36).substring(2) + Date.now().toString(36);
-      await AsyncStorage.setItem('@constlabour_device_session_id', newSessionId);
-
-      const uid = userId || user?.id;
-      if (uid) {
-        await supabase
-          .from('profiles')
-          .update({ device_session_id: newSessionId })
-          .eq('id', uid);
-      }
-
-      const res = await fetch(
-        `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/auth/takeover-session`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${jwt}`,
-          },
-          body: JSON.stringify({ deviceSessionId: newSessionId }),
-        }
-      );
-
-      const takeoverData = await res.json().catch(() => ({}));
-      if (takeoverData?.profile) {
-        const takenUser = {
-          ...takeoverData.profile,
-          deviceSessionId: newSessionId,
-        };
-        setUser(takenUser);
-        await AsyncStorage.setItem('@constlabour_cached_user', JSON.stringify(takenUser));
-      } else {
-        await fetchUserProfile(jwt, false, newSessionId);
-      }
-
-      Toast.show({
-        type: 'success',
-        text1: 'Session Active',
-        text2: 'Other device has been logged out.',
-      });
-    } catch (err: any) {
-      console.error('Error taking over session:', err);
-      Alert.alert('Error', 'Could not transfer session. Please try logging in again.');
-      await logout(true);
-    }
-  };
-
-  const promptDeviceTakeover = (token: string, userId?: string) => {
-    Alert.alert(
-      'Active on Another Device',
-      'Your ConstLabour account is currently logged in on another device. Would you like to log out of the other device and continue on this device?',
-      [
-        {
-          text: 'Cancel',
-          style: 'cancel',
-          onPress: async () => {
-            await logout(true);
-          },
-        },
-        {
-          text: 'Log Out Other Device',
-          style: 'default',
-          onPress: async () => {
-            await takeOverSession(token, userId);
-          },
-        },
-      ],
-      { cancelable: false }
-    );
-  };
-
-  const fetchUserProfile = async (token: string, isSilentCheck = false, overrideSessionId?: string) => {
-    try {
-      const localDeviceSessionId = overrideSessionId || (await AsyncStorage.getItem('@constlabour_device_session_id'));
       const response = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/auth/profile`,
         {
           headers: {
             'Authorization': `Bearer ${token}`,
-            ...(localDeviceSessionId ? { 'x-device-session-id': localDeviceSessionId } : {}),
           },
         }
       );
 
       if (response.status === 401 || response.status === 403) {
-        console.warn('Profile fetch returned 401/403: checking session takeover eligibility.');
-        await handleUnauthorized(
-          'Your ConstLabour account is currently logged in on another device.'
-        );
+        await handleUnauthorized('Your session has expired. Please log in again.');
         return;
       }
 
@@ -387,32 +231,6 @@ export default function App() {
 
       const data = await response.json();
       const profile = data.profile;
-
-      // SINGLE-DEVICE LOGIN ENFORCEMENT & TAKEOVER PROMPT
-      if (
-        data.isDeviceMismatch ||
-        (profile?.deviceSessionId && localDeviceSessionId && profile.deviceSessionId !== localDeviceSessionId)
-      ) {
-        console.warn('Single-device mismatch: DB has', profile?.deviceSessionId, 'local is', localDeviceSessionId);
-        promptDeviceTakeover(token, profile?.id);
-        return;
-      }
-
-      // If local session ID was not set, store it
-      if (profile?.deviceSessionId && !localDeviceSessionId) {
-        await AsyncStorage.setItem('@constlabour_device_session_id', profile.deviceSessionId);
-      } else if (!profile?.deviceSessionId && localDeviceSessionId) {
-        // Sync local ID to server
-        fetch(`https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/auth/profile`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`,
-            'x-device-session-id': localDeviceSessionId,
-          },
-          body: JSON.stringify({ deviceSessionId: localDeviceSessionId }),
-        }).catch(console.error);
-      }
 
       setUser(profile);
       await AsyncStorage.setItem('@constlabour_cached_user', JSON.stringify(profile));
@@ -435,8 +253,6 @@ export default function App() {
   const handleLogin = async (email: string, password: string) => {
     try {
       const cleanEmail = email.trim().toLowerCase();
-      const deviceSessionId = 'dev_' + Math.random().toString(36).substring(2) + Date.now().toString(36);
-      await AsyncStorage.setItem('@constlabour_device_session_id', deviceSessionId);
 
       const { data, error } = await supabase.auth.signInWithPassword({
         email: cleanEmail,
@@ -457,28 +273,9 @@ export default function App() {
           email: data.user.email || '',
           role: (data.user.user_metadata?.role as any) || 'contractor',
           name: data.user.user_metadata?.name || data.user.email || 'User',
-          deviceSessionId,
         };
         setUser(immediateUser);
         await AsyncStorage.setItem('@constlabour_cached_user', JSON.stringify(immediateUser));
-
-        if (data.user?.id) {
-          supabase.from('profiles').update({ device_session_id: deviceSessionId }).eq('id', data.user.id).then();
-        }
-
-        // Sync deviceSessionId to backend profile
-        fetch(
-          `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/auth/profile`,
-          {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${data.session.access_token}`,
-              'x-device-session-id': deviceSessionId,
-            },
-            body: JSON.stringify({ deviceSessionId }),
-          }
-        ).catch(console.error);
 
         Toast.show({
           type: 'success',
@@ -487,7 +284,7 @@ export default function App() {
         });
 
         // Non-blocking background sync for fresh complete profile
-        fetchUserProfile(data.session.access_token, true, deviceSessionId).catch((err) => {
+        fetchUserProfile(data.session.access_token, true).catch((err) => {
           console.warn('Background profile refresh note:', err);
         });
       }
@@ -525,9 +322,6 @@ export default function App() {
         throw new Error('Please enter a valid 10-digit mobile number');
       }
 
-      const deviceSessionId = 'dev_' + Math.random().toString(36).substring(2) + Date.now().toString(36);
-      await AsyncStorage.setItem('@constlabour_device_session_id', deviceSessionId);
-
       const response = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/auth/login-phone`,
         {
@@ -536,7 +330,7 @@ export default function App() {
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${publicAnonKey}`,
           },
-          body: JSON.stringify({ phone: cleanPhone, password, deviceSessionId }),
+          body: JSON.stringify({ phone: cleanPhone, password }),
         }
       );
 
@@ -557,17 +351,12 @@ export default function App() {
           name: data.profile?.name || data.session.user?.user_metadata?.name || 'Contractor',
           phone: data.profile?.phone || cleanPhone,
           contractorId: data.profile?.contractorId,
-          deviceSessionId: deviceSessionId,
           upiId: data.profile?.upiId,
         };
 
         // CRITICAL: Immediately update user state so navigation unmounts AuthNavigator and enters Dashboard
         setUser(activeUser);
         await AsyncStorage.setItem('@constlabour_cached_user', JSON.stringify(activeUser));
-
-        if (data.session.user?.id) {
-          supabase.from('profiles').update({ device_session_id: deviceSessionId }).eq('id', data.session.user.id).then();
-        }
 
         Toast.show({
           type: 'success',
@@ -576,7 +365,7 @@ export default function App() {
         });
 
         // Non-blocking background sync
-        fetchUserProfile(data.session.access_token, true, deviceSessionId).catch((err) => {
+        fetchUserProfile(data.session.access_token, true).catch((err) => {
           console.warn('Background profile refresh note:', err);
         });
       } else {
@@ -688,30 +477,10 @@ export default function App() {
 
   const handleUnauthorized = async (message?: string) => {
     console.warn('Handling unauthorized session:', message);
-    try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.access_token && session.user?.id) {
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('id, device_session_id')
-          .eq('id', session.user.id)
-          .maybeSingle();
-
-        const localDeviceSessionId = await AsyncStorage.getItem('@constlabour_device_session_id');
-        if (profile?.device_session_id && localDeviceSessionId && profile.device_session_id !== localDeviceSessionId) {
-          promptDeviceTakeover(session.access_token, session.user.id);
-          return;
-        }
-      }
-    } catch (e) {
-      console.error('Error during handleUnauthorized check:', e);
-    }
-
     await logout(true);
     Alert.alert(
       'Session Expired',
-      message ||
-        'Your ConstLabour account was logged in from another device. For your security, you have been redirected to the login screen.',
+      message || 'Your session has expired. Please log in again.',
       [{ text: 'OK' }]
     );
   };
@@ -744,8 +513,6 @@ export default function App() {
     supabase,
     logout,
     handleUnauthorized,
-    takeOverSession,
-    promptDeviceTakeover,
     refreshUser,
     handleLogin,
     handleLoginWithPhone,

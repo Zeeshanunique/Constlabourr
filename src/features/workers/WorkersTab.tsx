@@ -19,7 +19,7 @@ import { FormField } from '@/components/shared/FormField';
 import { formStyles } from '@/components/shared/form-styles';
 import { MaterialIcons } from '@expo/vector-icons';
 import { projectId } from '@/utils/supabase/info';
-import { useRoute } from '@react-navigation/native';
+import { useRoute, useFocusEffect } from '@react-navigation/native';
 import Toast from 'react-native-toast-message';
 import { colors, shadows, radii } from '@/styles/theme';
 import { WorkerDetailView } from './WorkerDetailView';
@@ -214,6 +214,7 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [sites, setSites] = useState<Site[]>([]);
   const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedSkillFilter, setSelectedSkillFilter] = useState('All');
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -255,6 +256,15 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
     }
   }, [token]);
 
+  useFocusEffect(
+    useCallback(() => {
+      if (token) {
+        fetchWorkers();
+        fetchSites();
+      }
+    }, [token])
+  );
+
   // Handle hardware / device back button when worker detail is open
   useEffect(() => {
     const onHardwareBack = () => {
@@ -271,7 +281,7 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
 
   const fetchWorkers = async () => {
     if (!token) return;
-    setLoading(true);
+    setSubmitting(true);
     try {
       const response = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/workers`,
@@ -338,7 +348,7 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
       return;
     }
 
-    setLoading(true);
+    setSubmitting(true);
     try {
       const otRateNum = formData.overtimeRate.trim() ? parseFloat(formData.overtimeRate) : 100;
       const workerData: any = {
@@ -406,11 +416,11 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
 
       setIsModalOpen(false);
       resetForm();
-      fetchWorkers();
+      await Promise.all([fetchWorkers(), fetchSites()]);
     } catch (error: any) {
       Toast.show({ type: 'error', text1: 'Operation Failed', text2: error.message || 'Worker saving failed' });
     } finally {
-      setLoading(false);
+      setSubmitting(false);
     }
   };
 
@@ -467,6 +477,7 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
       ifscCode: worker.bankDetails?.ifscCode || '',
       bankName: worker.bankDetails?.bankName || '',
     });
+    fetchSites();
     setIsModalOpen(true);
   };
 
@@ -572,6 +583,7 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
                 style={styles.addWorkerButton}
                 onPress={() => {
                   resetForm();
+                  fetchSites();
                   setIsModalOpen(true);
                 }}
                 activeOpacity={0.85}
@@ -687,7 +699,11 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
                           : `Tap below to onboard your first construction worker.`
                       }
                       actionLabel={`+ ${t('workers.addWorker')}`}
-                      onAction={() => setIsModalOpen(true)}
+                      onAction={() => {
+                        resetForm();
+                        fetchSites();
+                        setIsModalOpen(true);
+                      }}
                     />
                   )
                 }
@@ -700,16 +716,16 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
       {/* 5. ONBOARDING / EDIT FULL SCREEN FORM */}
       <FormModal
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
+        onClose={() => { setIsModalOpen(false); resetForm(); }}
         title={editingWorker ? t('workers.editWorker') : t('workers.addWorker')}
         subtitle={editingWorker ? t('workers.directorySubtitle') : t('workers.directorySubtitle')}
         submitLabel={editingWorker ? t('common.save') : t('workers.addWorker')}
         onSubmit={handleSubmit}
-        loading={loading}
+        loading={submitting}
         submitDisabled={
-          !formData.name.trim() ||
-          !formData.phone.trim() ||
-          !formData.dailyWage.trim()
+          !(formData.name || '').trim() ||
+          !(formData.phone || '').trim() ||
+          !(formData.dailyWage || '').trim()
         }
       >
         <Text style={formStyles.sectionHeader}>

@@ -33,7 +33,6 @@ export interface User {
   workerId?: string;
   phone?: string;
   upiId?: string;
-  deviceSessionId?: string;
 }
 
 export interface AppContextType {
@@ -41,8 +40,6 @@ export interface AppContextType {
   supabase: typeof supabase;
   logout: (isForced?: boolean) => void;
   handleUnauthorized: (message?: string) => Promise<void>;
-  takeOverSession?: (token?: string, userId?: string) => Promise<void>;
-  promptDeviceTakeover?: (token: string, userId?: string) => void;
   refreshUser: () => Promise<void>;
   handleLogin: (email: string, password: string) => Promise<void>;
   handleLoginWithPhone: (phone: string, password: string) => Promise<void>;

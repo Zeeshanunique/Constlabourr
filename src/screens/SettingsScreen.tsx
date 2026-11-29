@@ -240,9 +240,8 @@ export function SettingsScreen() {
 
   // WhatsApp Support Launcher (Target: 9835812224)
   const openWhatsAppSupport = async () => {
-    const supportMessage = `Hello ConstLabour Support, I need assistance with my account: ${
-      user?.name || ''
-    } (${user?.phone || user?.email || ''}).`;
+    const supportMessage = `Hello ConstLabour Support, I need assistance with my account: ${user?.name || ''
+      } (${user?.phone || user?.email || ''}).`;
     const cleanNumber = `91${SUPPORT_PHONE}`;
 
     // Universal web link works across all browsers & native app
@@ -289,11 +288,11 @@ export function SettingsScreen() {
   // Native Multi-App Referral Share
   const handleReferFriend = async () => {
     const shareMessage =
-      'Track site attendance, wage payouts, and generate statutory Form D/B with ConstLabour Pro. Download the app today: https://constlabour.com';
+      'Track site attendance, wage payouts, and generate statutory Form D/B with ConstLabour. Download the app today: https://play.google.com/store/apps/details?id=com.constlabour.app';
     try {
       await Share.share({
         message: shareMessage,
-        title: 'Recommend ConstLabour Pro',
+        title: 'Recommend ConstLabour',
       });
     } catch (error) {
       console.error('Sharing error:', error);
@@ -650,8 +649,8 @@ export function SettingsScreen() {
               {language === 'hi'
                 ? '256-बिट एन्क्रिप्टेड डेटा • भारत में निर्मित 🇮🇳'
                 : language === 'bn'
-                ? '২৫৬-বিট এনক্রিপ্ট করা ডেটা • ভারতে নির্মিত 🇮🇳'
-                : '256-Bit Encrypted Data • Made in India 🇮🇳'}
+                  ? '২৫৬-বিট এনক্রিপ্ট করা ডেটা • ভারতে নির্মিত 🇮🇳'
+                  : '256-Bit Encrypted Data • Made in India 🇮🇳'}
             </Text>
           </View>
         </View>

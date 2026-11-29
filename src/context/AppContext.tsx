@@ -37,6 +37,7 @@ export interface User {
 
 export interface AppContextType {
   user: User | null;
+  accessToken: string | null;
   supabase: typeof supabase;
   logout: (isForced?: boolean) => void;
   handleUnauthorized: (message?: string) => Promise<void>;

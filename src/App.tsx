@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { NavigationContainer } from '@react-navigation/native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -21,6 +21,7 @@ import { AuthNavigator } from './navigation/AuthNavigator';
 import { AppNavigator } from './navigation/AppNavigator';
 import Toast from 'react-native-toast-message';
 import { AppContext, AppContextType, User, supabase } from './context/AppContext';
+import { ReferenceDataProvider } from './context/ReferenceDataContext';
 import { BrandLogo } from './components/shared/BrandLogo';
 import { OfflineBanner } from './components/shared/OfflineBanner';
 import { colors } from './styles/theme';
@@ -76,10 +77,82 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [accessToken, setAccessToken] = useState<string | null>(null);
+  const accessTokenRef = useRef<string | null>(accessToken);
+  accessTokenRef.current = accessToken;
   const [isAppLocked, setIsAppLocked] = useState(false);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
 
+  const refreshPromiseRef = useRef<Promise<{ token: string | null; revoked: boolean }> | null>(null);
+  const unauthorizedRecoveryRef = useRef<Promise<void> | null>(null);
+  const sessionExpiredAlertShownRef = useRef(false);
+
+  const isTokenExpiringSoon = (expiresAt?: number) => {
+    if (!expiresAt) return true;
+    return expiresAt * 1000 - Date.now() < 60_000;
+  };
+
+  const isSessionRevokedError = (error: any): boolean => {
+    if (!error) return false;
+    const status = error.status;
+    if (status === 400 || status === 401 || status === 403) return true;
+    const msg = String(error.message || '').toLowerCase();
+    return (
+      msg.includes('invalid refresh token') ||
+      msg.includes('refresh token not found') ||
+      msg.includes('already used') ||
+      msg.includes('user from sub claim in jwt does not exist') ||
+      msg.includes('user banned')
+    );
+  };
+
+  const ensureFreshSession = async (
+    forceRefresh = false
+  ): Promise<{ token: string | null; revoked: boolean }> => {
+    if (refreshPromiseRef.current) {
+      return refreshPromiseRef.current;
+    }
+
+    const promise = (async (): Promise<{ token: string | null; revoked: boolean }> => {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session) {
+          return { token: null, revoked: false };
+        }
+
+        if (!forceRefresh && session.access_token && !isTokenExpiringSoon(session.expires_at)) {
+          return { token: session.access_token, revoked: false };
+        }
+
+        const { data: refreshed, error: refreshError } = await supabase.auth.refreshSession();
+        if (refreshed?.session?.access_token) {
+          sessionExpiredAlertShownRef.current = false;
+          setAccessToken(refreshed.session.access_token);
+          return { token: refreshed.session.access_token, revoked: false };
+        }
+
+        if (isSessionRevokedError(refreshError)) {
+          return { token: null, revoked: true };
+        }
+
+        // Network/transient failure while refreshing: keep stored session intact so offline users stay logged in
+        return { token: session.access_token || null, revoked: false };
+      } catch (err: any) {
+        if (isSessionRevokedError(err)) {
+          return { token: null, revoked: true };
+        }
+        return { token: accessTokenRef.current, revoked: false };
+      } finally {
+        refreshPromiseRef.current = null;
+      }
+    })();
+
+    refreshPromiseRef.current = promise;
+    return promise;
+  };
+
   useEffect(() => {
+    supabase.auth.startAutoRefresh();
+
     // 1. Initial boot check
     const initApp = async () => {
       try {
@@ -109,9 +182,11 @@ export default function App() {
 
     initApp();
 
-    // 2. AppState change listener (Lock on resume & Single Device enforcement)
+    // 2. AppState change listener (Biometric lock & Supabase token auto-refresh lifecycle)
     const subscription = AppState.addEventListener('change', async (nextState) => {
       if (nextState === 'active') {
+        supabase.auth.startAutoRefresh();
+
         const lockEnabled = await AsyncStorage.getItem('@constlabour_app_lock');
         const cachedUserJson = await AsyncStorage.getItem('@constlabour_cached_user');
         if (lockEnabled === 'true' && cachedUserJson) {
@@ -119,20 +194,23 @@ export default function App() {
           triggerBiometricUnlock();
         }
 
-        // Re-validate single-device session on foreground
+        // Refresh expired/expiring access token cleanly on app resume without forcing logout
         try {
           const { data: { session } } = await supabase.auth.getSession();
-          if (session?.access_token) {
-            await fetchUserProfile(session.access_token, true);
+          if (session && isTokenExpiringSoon(session.expires_at)) {
+            await ensureFreshSession(true);
           }
         } catch (err) {
-          console.error('Foreground session re-validation error:', err);
+          console.warn('Foreground token refresh note:', err);
         }
+      } else {
+        supabase.auth.stopAutoRefresh();
       }
     });
 
     return () => {
       subscription.remove();
+      supabase.auth.stopAutoRefresh();
     };
   }, []);
 
@@ -140,14 +218,12 @@ export default function App() {
   useEffect(() => {
     const { data: { subscription: authListener } } = supabase.auth.onAuthStateChange(
       async (event, session) => {
-        if (event === 'SIGNED_OUT' || (!session && event === 'USER_UPDATED')) {
+        if (event === 'SIGNED_OUT') {
           setUser(null);
           setAccessToken(null);
-          await AsyncStorage.multiRemove([
-            '@constlabour_cached_user',
-            '@constlabour_device_session_id',
-          ]);
+          await AsyncStorage.removeItem('@constlabour_cached_user');
         } else if (session?.access_token) {
+          sessionExpiredAlertShownRef.current = false;
           setAccessToken(session.access_token);
         }
       }
@@ -191,13 +267,24 @@ export default function App() {
     try {
       const { data: { session }, error } = await supabase.auth.getSession();
       if (error) throw error;
-      
-      if (session?.access_token) {
-        setAccessToken(session.access_token);
-        await fetchUserProfile(session.access_token);
+
+      if (session) {
+        const { token: freshToken, revoked } = await ensureFreshSession(
+          isTokenExpiringSoon(session.expires_at)
+        );
+        if (revoked) {
+          await logout(true);
+          return;
+        }
+        const activeToken = freshToken || session.access_token;
+        if (activeToken) {
+          setAccessToken(activeToken);
+          await fetchUserProfile(activeToken);
+        }
       } else {
-        // No active supabase session, clear cached user
+        // No persisted supabase session, clear cached user
         setUser(null);
+        setAccessToken(null);
         await AsyncStorage.removeItem('@constlabour_cached_user');
       }
     } catch (error) {
@@ -207,7 +294,7 @@ export default function App() {
     }
   };
 
-  const fetchUserProfile = async (token: string, isSilentCheck = false) => {
+  const fetchUserProfile = async (token: string, isSilentCheck = false, hasRetriedRefresh = false) => {
     try {
       const response = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/auth/profile`,
@@ -218,7 +305,17 @@ export default function App() {
         }
       );
 
-      if (response.status === 401 || response.status === 403) {
+      if (response.status === 401) {
+        if (!hasRetriedRefresh) {
+          const { token: refreshedToken, revoked } = await ensureFreshSession(true);
+          if (refreshedToken && refreshedToken !== token) {
+            await fetchUserProfile(refreshedToken, isSilentCheck, true);
+            return;
+          }
+          if (!revoked) {
+            return;
+          }
+        }
         await handleUnauthorized('Your session has expired. Please log in again.');
         return;
       }
@@ -237,14 +334,12 @@ export default function App() {
     } catch (error: any) {
       console.error('Error fetching user profile:', error);
       if (!isSilentCheck) {
-        // Only keep cached user if it was not an authentication failure
-        if (!error.message?.includes('401') && !error.message?.includes('Unauthorized')) {
-          const cached = await AsyncStorage.getItem('@constlabour_cached_user');
-          if (cached) {
-            try {
-              setUser(JSON.parse(cached));
-            } catch {}
-          }
+        // Keep cached user intact during offline/network errors
+        const cached = await AsyncStorage.getItem('@constlabour_cached_user');
+        if (cached) {
+          try {
+            setUser(JSON.parse(cached));
+          } catch {}
         }
       }
     }
@@ -453,14 +548,12 @@ export default function App() {
   const logout = async (isForced = false) => {
     try {
       await supabase.auth.signOut().catch(() => {});
-      await AsyncStorage.multiRemove([
-        '@constlabour_cached_user',
-        '@constlabour_device_session_id',
-      ]);
+      await AsyncStorage.removeItem('@constlabour_cached_user');
       setUser(null);
       setAccessToken(null);
       setIsAppLocked(false);
       if (!isForced) {
+        sessionExpiredAlertShownRef.current = false;
         Toast.show({
           type: 'success',
           text1: 'Success',
@@ -476,18 +569,45 @@ export default function App() {
   };
 
   const handleUnauthorized = async (message?: string) => {
-    console.warn('Handling unauthorized session:', message);
-    await logout(true);
-    Alert.alert(
-      'Session Expired',
-      message || 'Your session has expired. Please log in again.',
-      [{ text: 'OK' }]
-    );
+    if (unauthorizedRecoveryRef.current) {
+      return unauthorizedRecoveryRef.current;
+    }
+
+    const recovery = (async () => {
+      try {
+        const { token: refreshedToken, revoked } = await ensureFreshSession(true);
+        if (refreshedToken && !revoked) {
+          setAccessToken(refreshedToken);
+          return;
+        }
+
+        // Only sign out if Supabase explicitly reports the refresh token/session is revoked or absent
+        if (revoked) {
+          console.warn('Session could not be refreshed and was revoked:', message);
+          await logout(true);
+          if (!sessionExpiredAlertShownRef.current) {
+            sessionExpiredAlertShownRef.current = true;
+            Alert.alert(
+              'Session Expired',
+              message || 'Your session has expired. Please log in again.',
+              [{ text: 'OK' }]
+            );
+          }
+        }
+      } finally {
+        unauthorizedRecoveryRef.current = null;
+      }
+    })();
+
+    unauthorizedRecoveryRef.current = recovery;
+    return recovery;
   };
 
   const refreshUser = async () => {
-    if (accessToken) {
-      await fetchUserProfile(accessToken);
+    const { token } = await ensureFreshSession();
+    const activeToken = token || accessToken;
+    if (activeToken) {
+      await fetchUserProfile(activeToken);
     }
   };
 
@@ -510,6 +630,7 @@ export default function App() {
 
   const contextValue: AppContextType = {
     user,
+    accessToken,
     supabase,
     logout,
     handleUnauthorized,
@@ -528,13 +649,15 @@ export default function App() {
             <GluestackUIProvider>
               <AppContext.Provider value={contextValue}>
                 <OfflineBanner />
-                <NavigationContainer>
-                  {!user ? (
-                    <AuthNavigator />
-                  ) : (
-                    <AppNavigator role={user.role} accessToken={accessToken!} />
-                  )}
-                </NavigationContainer>
+                <ReferenceDataProvider accessToken={accessToken} userId={user?.id}>
+                  <NavigationContainer>
+                    {!user ? (
+                      <AuthNavigator />
+                    ) : (
+                      <AppNavigator role={user.role} accessToken={accessToken!} />
+                    )}
+                  </NavigationContainer>
+                </ReferenceDataProvider>
 
                 {/* PAYMENT-APP-STYLE BIOMETRIC & PIN APP LOCK OVERLAY */}
                 {isAppLocked && user && (

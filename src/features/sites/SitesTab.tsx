@@ -15,28 +15,16 @@ import { FormField } from '@/components/shared/FormField';
 import { formStyles } from '@/components/shared/form-styles';
 import { MaterialIcons } from '@expo/vector-icons';
 import { projectId } from '@/utils/supabase/info';
-import { useRoute, useFocusEffect } from '@react-navigation/native';
+import { useRoute } from '@react-navigation/native';
 import Toast from 'react-native-toast-message';
 import Svg, { Circle, Line } from 'react-native-svg';
 import { colors, shadows, radii } from '@/styles/theme';
 import { useTranslation } from '@/i18n';
 import { ListSkeleton } from '@/components/shared/Skeleton';
 import { EmptyState } from '@/components/shared/EmptyState';
+import { useReferenceData, SiteRecord } from '@/context/ReferenceDataContext';
 
-interface Site {
-  id: string;
-  name: string;
-  address: string;
-  startDate?: string;
-  endDate?: string;
-  foremanId?: string;
-  status?: string;
-}
-
-interface Foreman {
-  id: string;
-  name: string;
-}
+type Site = SiteRecord;
 
 interface SitesTabProps {
   accessToken?: string;
@@ -123,9 +111,18 @@ export function SitesTab({ accessToken }: SitesTabProps) {
     if (token) tokenRef.current = token;
   }, [token]);
 
-  const [sites, setSites] = useState<Site[]>([]);
-  const [foremen, setForemen] = useState<Foreman[]>([]);
-  const [loading, setLoading] = useState(false);
+  const {
+    sites,
+    foremen,
+    loadingSites: loading,
+    ensureSites,
+    ensureForemen,
+    refreshSites,
+    refreshForemen,
+    upsertSite,
+    removeSite,
+  } = useReferenceData();
+  const [refreshing, setRefreshing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingSite, setEditingSite] = useState<Site | null>(null);
@@ -138,55 +135,21 @@ export function SitesTab({ accessToken }: SitesTabProps) {
     foremanId: '',
   });
 
-  const fetchSites = useCallback(async () => {
-    const activeToken = tokenRef.current;
-    if (!activeToken) return;
-    setLoading(true);
-    try {
-      const response = await fetch(
-        `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/sites`,
-        { headers: { Authorization: `Bearer ${activeToken}` } }
-      );
-      const data = await response.json();
-      setSites(data.sites || []);
-    } catch (error) {
-      console.error('Error fetching sites:', error);
-      Toast.show({ type: 'error', text1: 'Error', text2: 'Failed to fetch sites' });
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  const fetchForemen = useCallback(async () => {
-    const activeToken = tokenRef.current;
-    if (!activeToken) return;
-    try {
-      const response = await fetch(
-        `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/foremen`,
-        { headers: { Authorization: `Bearer ${activeToken}` } }
-      );
-      const data = await response.json();
-      setForemen(data.foremen || []);
-    } catch (error) {
-      console.error('Error fetching foremen:', error);
-    }
-  }, []);
-
   useEffect(() => {
     if (token) {
-      fetchSites();
-      fetchForemen();
+      ensureSites();
+      ensureForemen();
     }
-  }, [token, fetchSites, fetchForemen]);
+  }, [token, ensureSites, ensureForemen]);
 
-  useFocusEffect(
-    useCallback(() => {
-      if (tokenRef.current) {
-        fetchSites();
-        fetchForemen();
-      }
-    }, [fetchSites, fetchForemen])
-  );
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    const [sitesRes] = await Promise.all([refreshSites(), refreshForemen()]);
+    if (!sitesRes.ok && sitesRes.error) {
+      Toast.show({ type: 'error', text1: 'Error', text2: sitesRes.error });
+    }
+    setRefreshing(false);
+  }, [refreshSites, refreshForemen]);
 
   const handleSubmit = async () => {
     const currentToken = tokenRef.current;
@@ -213,6 +176,7 @@ export function SitesTab({ accessToken }: SitesTabProps) {
         foremanId: formData.foremanId || null,
       };
 
+      let savedSite: Site | null = null;
       if (editingSite) {
         const response = await fetch(
           `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/sites/${editingSite.id}`,
@@ -226,10 +190,11 @@ export function SitesTab({ accessToken }: SitesTabProps) {
           }
         );
 
+        const data = await response.json().catch(() => ({}));
         if (!response.ok) {
-          const errData = await response.json().catch(() => ({}));
-          throw new Error(errData.error || 'Failed to update site configuration');
+          throw new Error(data.error || 'Failed to update site configuration');
         }
+        savedSite = data.site || { ...editingSite, ...siteData };
         Toast.show({ type: 'success', text1: 'Site Updated', text2: `${siteData.name} details saved.` });
       } else {
         const response = await fetch(
@@ -244,16 +209,21 @@ export function SitesTab({ accessToken }: SitesTabProps) {
           }
         );
 
+        const data = await response.json().catch(() => ({}));
         if (!response.ok) {
-          const errData = await response.json().catch(() => ({}));
-          throw new Error(errData.error || 'Failed to establish construction site');
+          throw new Error(data.error || 'Failed to establish construction site');
         }
+        savedSite = data.site || null;
         Toast.show({ type: 'success', text1: 'Site Established', text2: `${siteData.name} active and geo-locked.` });
       }
 
+      if (savedSite) {
+        upsertSite(savedSite, editingSite?.foremanId);
+      } else {
+        await Promise.all([refreshSites(), refreshForemen()]);
+      }
       setIsModalOpen(false);
       resetForm();
-      await Promise.all([fetchSites(), fetchForemen()]);
     } catch (error: any) {
       Toast.show({ type: 'error', text1: 'Operation Failed', text2: error.message || 'Operation failed' });
     } finally {
@@ -283,7 +253,7 @@ export function SitesTab({ accessToken }: SitesTabProps) {
 
               if (!response.ok) throw new Error('Failed to delete site');
               Toast.show({ type: 'success', text1: 'Site Deleted', text2: `${site.name} removed.` });
-              fetchSites();
+              removeSite(site.id);
             } catch (error: any) {
               Toast.show({ type: 'error', text1: 'Error', text2: error.message });
             }
@@ -291,13 +261,13 @@ export function SitesTab({ accessToken }: SitesTabProps) {
         },
       ]
     );
-  }, [token]);
+  }, [token, removeSite]);
 
   const handleOpenAddModal = useCallback(() => {
     resetForm();
-    fetchForemen();
+    ensureForemen();
     setIsModalOpen(true);
-  }, [fetchForemen]);
+  }, [ensureForemen]);
 
   const handleEdit = useCallback((site: Site) => {
     setEditingSite(site);
@@ -308,9 +278,9 @@ export function SitesTab({ accessToken }: SitesTabProps) {
       endDate: site.endDate || '',
       foremanId: site.foremanId || '',
     });
-    fetchForemen();
+    ensureForemen();
     setIsModalOpen(true);
-  }, [fetchForemen]);
+  }, [ensureForemen]);
 
   const resetForm = () => {
     setFormData({
@@ -403,8 +373,8 @@ export function SitesTab({ accessToken }: SitesTabProps) {
             keyExtractor={(item) => item.id}
             showsVerticalScrollIndicator={false}
             contentContainerStyle={styles.listContent}
-            refreshing={loading}
-            onRefresh={fetchSites}
+            refreshing={refreshing}
+            onRefresh={onRefresh}
             renderItem={renderItem}
             initialNumToRender={6}
             maxToRenderPerBatch={6}

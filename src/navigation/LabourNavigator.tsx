@@ -19,8 +19,8 @@ export type LabourTabParamList = {
 
 const Tab = createBottomTabNavigator<LabourTabParamList>();
 
-export function LabourNavigator({ route }: { route: any }) {
-  const accessToken = route.params?.accessToken;
+export function LabourNavigator({ route, accessToken: propToken }: { route?: any; accessToken?: string }) {
+  const accessToken = propToken || route?.params?.accessToken;
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   

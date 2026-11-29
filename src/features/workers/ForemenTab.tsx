@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { View, StyleSheet, FlatList, Alert, TouchableOpacity, Linking, RefreshControl } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Text } from '@/components/ui/text';
@@ -9,26 +9,15 @@ import { FormField } from '@/components/shared/FormField';
 import { formStyles } from '@/components/shared/form-styles';
 import { MaterialIcons } from '@expo/vector-icons';
 import { projectId } from '@/utils/supabase/info';
-import { useRoute, useFocusEffect } from '@react-navigation/native';
+import { useRoute } from '@react-navigation/native';
 import Toast from 'react-native-toast-message';
 import { theme } from '@/styles/theme';
 import { useTranslation } from '@/i18n';
 import { ListSkeleton } from '@/components/shared/Skeleton';
 import { normalizePhoneNumber } from '@/utils/phone';
+import { useReferenceData, ForemanRecord } from '@/context/ReferenceDataContext';
 
-interface Foreman {
-  id: string;
-  name: string;
-  email?: string | null;
-  phone: string;
-  siteId?: string | null;
-  siteName?: string | null;
-}
-
-interface Site {
-  id: string;
-  name: string;
-}
+type Foreman = ForemanRecord;
 
 interface ForemenTabProps {
   accessToken?: string;
@@ -44,9 +33,17 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
     if (token) tokenRef.current = token;
   }, [token]);
 
-  const [foremen, setForemen] = useState<Foreman[]>([]);
-  const [sites, setSites] = useState<Site[]>([]);
-  const [loading, setLoading] = useState(false);
+  const {
+    foremen,
+    sites,
+    loadingForemen: loading,
+    ensureForemen,
+    ensureSites,
+    refreshForemen,
+    refreshSites,
+    upsertForeman,
+    removeForeman,
+  } = useReferenceData();
   const [submitting, setSubmitting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
@@ -60,68 +57,24 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
     siteId: '',
   });
 
-  const fetchForemen = useCallback(async () => {
-    const activeToken = tokenRef.current;
-    if (!activeToken) return;
-    setLoading(true);
-    try {
-      const response = await fetch(
-        `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/foremen`,
-        {
-          headers: { 'Authorization': `Bearer ${activeToken}` },
-        }
-      );
-      const data = await response.json();
-      setForemen(data.foremen || []);
-    } catch (error) {
-      console.error('Error fetching foremen:', error);
-      Toast.show({
-        type: 'error',
-        text1: 'Error',
-        text2: 'Failed to fetch foremen',
-      });
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
-
-  const fetchSites = useCallback(async () => {
-    const activeToken = tokenRef.current;
-    if (!activeToken) return;
-    try {
-      const response = await fetch(
-        `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/sites`,
-        {
-          headers: { 'Authorization': `Bearer ${activeToken}` },
-        }
-      );
-      const data = await response.json();
-      setSites(data.sites || []);
-    } catch (error) {
-      console.error('Error fetching sites:', error);
-    }
-  }, []);
-
   useEffect(() => {
     if (token) {
-      fetchForemen();
-      fetchSites();
+      ensureForemen();
+      ensureSites();
     }
-  }, [token, fetchForemen, fetchSites]);
-
-  useFocusEffect(
-    useCallback(() => {
-      if (tokenRef.current) {
-        fetchForemen();
-        fetchSites();
-      }
-    }, [fetchForemen, fetchSites])
-  );
+  }, [token, ensureForemen, ensureSites]);
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await Promise.all([fetchForemen(), fetchSites()]);
+    const [foremenRes] = await Promise.all([refreshForemen(), refreshSites()]);
+    if (!foremenRes.ok && foremenRes.error) {
+      Toast.show({
+        type: 'error',
+        text1: 'Error',
+        text2: foremenRes.error,
+      });
+    }
+    setRefreshing(false);
   };
 
   const handleSubmit = async () => {
@@ -163,6 +116,7 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
         siteId: formData.siteId || null,
       };
 
+      let savedForeman: Foreman | null = null;
       if (editingForeman) {
         if (cleanPassword.length >= 6) {
           foremanData.password = cleanPassword;
@@ -179,10 +133,11 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
           }
         );
 
+        const data = await response.json().catch(() => ({}));
         if (!response.ok) {
-          const error = await response.json().catch(() => ({}));
-          throw new Error(error.error || 'Failed to update foreman profile');
+          throw new Error(data.error || 'Failed to update foreman profile');
         }
+        savedForeman = data.foreman || { ...editingForeman, ...foremanData };
 
         Toast.show({
           type: 'success',
@@ -204,10 +159,11 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
           }
         );
 
+        const data = await response.json().catch(() => ({}));
         if (!response.ok) {
-          const error = await response.json().catch(() => ({}));
-          throw new Error(error.error || 'Failed to create foreman supervisor');
+          throw new Error(data.error || 'Failed to create foreman supervisor');
         }
+        savedForeman = data.foreman || null;
 
         Toast.show({
           type: 'success',
@@ -216,9 +172,13 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
         });
       }
 
+      if (savedForeman) {
+        upsertForeman(savedForeman, editingForeman?.siteId);
+      } else {
+        await Promise.all([refreshForemen(), refreshSites()]);
+      }
       setIsModalOpen(false);
       resetForm();
-      await Promise.all([fetchForemen(), fetchSites()]);
     } catch (error: any) {
       Toast.show({
         type: 'error',
@@ -259,7 +219,7 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
                 text1: 'Success',
                 text2: 'Foreman removed successfully',
               });
-              fetchForemen();
+              removeForeman(foreman.id);
             } catch (error: any) {
               Toast.show({
                 type: 'error',
@@ -275,7 +235,7 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
 
   const handleOpenAddModal = () => {
     resetForm();
-    fetchSites();
+    ensureSites();
     setIsModalOpen(true);
   };
 
@@ -288,7 +248,7 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
       phone: normalizePhoneNumber(foreman.phone),
       siteId: foreman.siteId || '',
     });
-    fetchSites();
+    ensureSites();
     setIsModalOpen(true);
   };
 

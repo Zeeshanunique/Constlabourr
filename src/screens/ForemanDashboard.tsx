@@ -170,7 +170,7 @@ export function ModernForemanDashboard({ accessToken }: ForemanDashboardProps) {
         }
       );
 
-      if (response.status === 401 || response.status === 403) {
+      if (response.status === 401) {
         context?.handleUnauthorized();
         return;
       }

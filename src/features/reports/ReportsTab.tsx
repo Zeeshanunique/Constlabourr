@@ -22,6 +22,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { projectId } from '@/utils/supabase/info';
 import { colors, shadows, radii } from '@/styles/theme';
 import { useTranslation } from '@/i18n';
+import { useReferenceData } from '@/context/ReferenceDataContext';
 
 const screenWidth = Dimensions.get('window').width;
 
@@ -109,13 +110,25 @@ export function ReportsTab({ accessToken }: ReportsTabProps) {
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [generatingReport, setGeneratingReport] = useState<ReportDocType | null>(null);
 
-  // Real Database Records
+  // Shared Reference Data & Real Database Records
+  const {
+    workers,
+    sites,
+    ensureWorkers,
+    ensureSites,
+    refreshWorkers,
+    refreshSites,
+  } = useReferenceData();
   const [contractor, setContractor] = useState<ContractorProfile | null>(null);
-  const [workers, setWorkers] = useState<WorkerRecord[]>([]);
-  const [sites, setSites] = useState<SiteRecord[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [advances, setAdvances] = useState<AdvanceRecord[]>([]);
-  const metadataLoadedRef = useRef(false);
+  const profileLoadedRef = useRef(false);
+
+  useEffect(() => {
+    if (selectedSiteId !== 'all' && sites.length > 0 && !sites.some((s) => s.id === selectedSiteId)) {
+      setSelectedSiteId('all');
+    }
+  }, [sites, selectedSiteId]);
 
   // Calculate Date Ranges
   const dateRange = useMemo(() => {
@@ -164,20 +177,15 @@ export function ReportsTab({ accessToken }: ReportsTabProps) {
         const headers = { Authorization: `Bearer ${token}` };
         const baseApi = `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60`;
 
-        // Only fetch static metadata (profile, workers, sites) on first load or manual pull-to-refresh
-        const shouldFetchMetadata = isPullRefresh || !metadataLoadedRef.current;
+        // Fetch contractor profile on first load or pull-to-refresh; reference sites/workers come from shared cache
+        const shouldFetchProfile = isPullRefresh || !profileLoadedRef.current;
 
-        const profileReq = shouldFetchMetadata
+        const profileReq = shouldFetchProfile
           ? fetch(`${baseApi}/auth/profile`, { headers }).then((res) => (res.ok ? res.json() : null))
           : Promise.resolve(null);
 
-        const workersReq = shouldFetchMetadata
-          ? fetch(`${baseApi}/workers`, { headers }).then((res) => (res.ok ? res.json() : { workers: [] }))
-          : Promise.resolve(null);
-
-        const sitesReq = shouldFetchMetadata
-          ? fetch(`${baseApi}/sites`, { headers }).then((res) => (res.ok ? res.json() : { sites: [] }))
-          : Promise.resolve(null);
+        const workersReq = isPullRefresh ? refreshWorkers() : ensureWorkers();
+        const sitesReq = isPullRefresh ? refreshSites() : ensureSites();
 
         // Dynamic date-dependent endpoints (always fetched on period or site change)
         const advancesReq = fetch(`${baseApi}/advances`, { headers }).then((res) =>
@@ -192,7 +200,7 @@ export function ReportsTab({ accessToken }: ReportsTabProps) {
           res.ok ? res.json() : { attendance: [] }
         );
 
-        const [profileRes, workersRes, sitesRes, advancesRes, attendanceRes] = await Promise.all([
+        const [profileRes, , , advancesRes, attendanceRes] = await Promise.all([
           profileReq,
           workersReq,
           sitesReq,
@@ -200,17 +208,11 @@ export function ReportsTab({ accessToken }: ReportsTabProps) {
           attendanceReq,
         ]);
 
-        if (shouldFetchMetadata) {
+        if (shouldFetchProfile) {
           if (profileRes?.profile) {
             setContractor(profileRes.profile);
           }
-          if (workersRes?.workers) {
-            setWorkers(workersRes.workers);
-          }
-          if (sitesRes?.sites) {
-            setSites(sitesRes.sites);
-          }
-          metadataLoadedRef.current = true;
+          profileLoadedRef.current = true;
         }
 
         setAdvances(advancesRes?.advances || []);
@@ -227,7 +229,7 @@ export function ReportsTab({ accessToken }: ReportsTabProps) {
         setRefreshing(false);
       }
     },
-    [token, dateRange, selectedSiteId, t]
+    [token, dateRange, selectedSiteId, t, ensureWorkers, ensureSites, refreshWorkers, refreshSites]
   );
 
   useEffect(() => {

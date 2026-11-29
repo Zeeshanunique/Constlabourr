@@ -155,7 +155,7 @@ export function ModernLabourDashboard({ accessToken }: LabourDashboardProps) {
 
         if (
           profSettled.status === 'fulfilled' &&
-          (profSettled.value.status === 401 || profSettled.value.status === 403)
+          profSettled.value.status === 401
         ) {
           context?.handleUnauthorized();
           return;
@@ -185,7 +185,7 @@ export function ModernLabourDashboard({ accessToken }: LabourDashboardProps) {
 
         if (
           profSettled.status === 'fulfilled' &&
-          (profSettled.value.status === 401 || profSettled.value.status === 403)
+          profSettled.value.status === 401
         ) {
           context?.handleUnauthorized();
           return;

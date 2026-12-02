@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { View, StyleSheet, FlatList, Alert, TouchableOpacity, Linking, RefreshControl } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Text } from '@/components/ui/text';
@@ -14,20 +14,10 @@ import Toast from 'react-native-toast-message';
 import { theme } from '@/styles/theme';
 import { useTranslation } from '@/i18n';
 import { ListSkeleton } from '@/components/shared/Skeleton';
+import { normalizePhoneNumber } from '@/utils/phone';
+import { useReferenceData, ForemanRecord } from '@/context/ReferenceDataContext';
 
-interface Foreman {
-  id: string;
-  name: string;
-  email: string;
-  phone: string;
-  siteId?: string;
-  siteName?: string;
-}
-
-interface Site {
-  id: string;
-  name: string;
-}
+type Foreman = ForemanRecord;
 
 interface ForemenTabProps {
   accessToken?: string;
@@ -37,9 +27,24 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
   const route = useRoute();
   const { t, language } = useTranslation();
   const token = accessToken || (route.params as any)?.accessToken;
-  const [foremen, setForemen] = useState<Foreman[]>([]);
-  const [sites, setSites] = useState<Site[]>([]);
-  const [loading, setLoading] = useState(false);
+  const tokenRef = useRef(token);
+
+  useEffect(() => {
+    if (token) tokenRef.current = token;
+  }, [token]);
+
+  const {
+    foremen,
+    sites,
+    loadingForemen: loading,
+    ensureForemen,
+    ensureSites,
+    refreshForemen,
+    refreshSites,
+    upsertForeman,
+    removeForeman,
+  } = useReferenceData();
+  const [submitting, setSubmitting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -54,108 +59,85 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
 
   useEffect(() => {
     if (token) {
-      fetchForemen();
-      fetchSites();
+      ensureForemen();
+      ensureSites();
     }
-  }, [token]);
-
-  const fetchForemen = async () => {
-    if (!token) return;
-    setLoading(true);
-    try {
-      const response = await fetch(
-        `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/foremen`,
-        {
-          headers: { 'Authorization': `Bearer ${token}` },
-        }
-      );
-      const data = await response.json();
-      setForemen(data.foremen || []);
-    } catch (error) {
-      console.error('Error fetching foremen:', error);
-      Toast.show({
-        type: 'error',
-        text1: 'Error',
-        text2: 'Failed to fetch foremen',
-      });
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  };
+  }, [token, ensureForemen, ensureSites]);
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await Promise.all([fetchForemen(), fetchSites()]);
-  };
-
-  const fetchSites = async () => {
-    if (!token) return;
-    try {
-      const response = await fetch(
-        `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/sites`,
-        {
-          headers: { 'Authorization': `Bearer ${token}` },
-        }
-      );
-      const data = await response.json();
-      setSites(data.sites || []);
-    } catch (error) {
-      console.error('Error fetching sites:', error);
+    const [foremenRes] = await Promise.all([refreshForemen(), refreshSites()]);
+    if (!foremenRes.ok && foremenRes.error) {
+      Toast.show({
+        type: 'error',
+        text1: 'Error',
+        text2: foremenRes.error,
+      });
     }
+    setRefreshing(false);
   };
 
   const handleSubmit = async () => {
-    if (!token) return;
+    const activeToken = tokenRef.current;
+    if (!activeToken) return;
 
-    if (!formData.name.trim()) {
+    const cleanName = (formData.name || '').trim();
+    const cleanPhone = normalizePhoneNumber(formData.phone);
+    const cleanEmail = (formData.email || '').trim().toLowerCase();
+    const cleanPassword = (formData.password || '').trim();
+
+    if (!cleanName) {
       Toast.show({ type: 'error', text1: 'Validation Error', text2: 'Please enter foreman full name' });
       return;
     }
-    const cleanPhone = formData.phone.trim().replace(/\D/g, '').slice(0, 10);
     if (cleanPhone.length !== 10) {
       Toast.show({ type: 'error', text1: 'Validation Error', text2: 'Please enter a valid 10-digit mobile number' });
       return;
     }
-    const cleanEmail = formData.email.trim().toLowerCase();
     if (cleanEmail && (!cleanEmail.includes('@') || !cleanEmail.includes('.'))) {
       Toast.show({ type: 'error', text1: 'Validation Error', text2: 'Please enter a valid official email address or leave blank' });
       return;
     }
-    if (!editingForeman && (!formData.password || formData.password.length < 6)) {
+    if (!editingForeman && cleanPassword.length < 6) {
       Toast.show({ type: 'error', text1: 'Validation Error', text2: 'Password must be at least 6 characters' });
       return;
     }
+    if (editingForeman && cleanPassword.length > 0 && cleanPassword.length < 6) {
+      Toast.show({ type: 'error', text1: 'Validation Error', text2: 'New password must be at least 6 characters' });
+      return;
+    }
 
-    setLoading(true);
+    setSubmitting(true);
     try {
       const foremanData: any = {
-        name: formData.name.trim(),
+        name: cleanName,
         email: cleanEmail || null,
         phone: cleanPhone,
         siteId: formData.siteId || null,
       };
 
+      let savedForeman: Foreman | null = null;
       if (editingForeman) {
-        if (formData.password && formData.password.trim().length >= 6) {
-          foremanData.password = formData.password.trim();
+        if (cleanPassword.length >= 6) {
+          foremanData.password = cleanPassword;
         }
         const response = await fetch(
           `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/foremen/${editingForeman.id}`,
           {
             method: 'PUT',
             headers: {
-              'Authorization': `Bearer ${token}`,
+              'Authorization': `Bearer ${activeToken}`,
               'Content-Type': 'application/json',
             },
             body: JSON.stringify(foremanData),
           }
         );
 
+        const data = await response.json().catch(() => ({}));
         if (!response.ok) {
-          const error = await response.json().catch(() => ({}));
-          throw new Error(error.error || 'Failed to update foreman profile');
+          throw new Error(data.error || 'Failed to update foreman profile');
         }
+        savedForeman = data.foreman || { ...editingForeman, ...foremanData };
 
         Toast.show({
           type: 'success',
@@ -163,24 +145,25 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
           text2: `${foremanData.name} details saved.`,
         });
       } else {
-        foremanData.password = formData.password.trim();
+        foremanData.password = cleanPassword;
 
         const response = await fetch(
           `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/foremen`,
           {
             method: 'POST',
             headers: {
-              'Authorization': `Bearer ${token}`,
+              'Authorization': `Bearer ${activeToken}`,
               'Content-Type': 'application/json',
             },
             body: JSON.stringify(foremanData),
           }
         );
 
+        const data = await response.json().catch(() => ({}));
         if (!response.ok) {
-          const error = await response.json().catch(() => ({}));
-          throw new Error(error.error || 'Failed to create foreman supervisor');
+          throw new Error(data.error || 'Failed to create foreman supervisor');
         }
+        savedForeman = data.foreman || null;
 
         Toast.show({
           type: 'success',
@@ -189,9 +172,13 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
         });
       }
 
+      if (savedForeman) {
+        upsertForeman(savedForeman, editingForeman?.siteId);
+      } else {
+        await Promise.all([refreshForemen(), refreshSites()]);
+      }
       setIsModalOpen(false);
       resetForm();
-      fetchForemen();
     } catch (error: any) {
       Toast.show({
         type: 'error',
@@ -199,7 +186,7 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
         text2: error.message || 'Failed to save foreman',
       });
     } finally {
-      setLoading(false);
+      setSubmitting(false);
     }
   };
 
@@ -232,7 +219,7 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
                 text1: 'Success',
                 text2: 'Foreman removed successfully',
               });
-              fetchForemen();
+              removeForeman(foreman.id);
             } catch (error: any) {
               Toast.show({
                 type: 'error',
@@ -246,15 +233,22 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
     );
   };
 
+  const handleOpenAddModal = () => {
+    resetForm();
+    ensureSites();
+    setIsModalOpen(true);
+  };
+
   const handleEdit = (foreman: Foreman) => {
     setEditingForeman(foreman);
     setFormData({
-      name: foreman.name,
-      email: foreman.email,
+      name: foreman.name || '',
+      email: foreman.email || '',
       password: '',
-      phone: foreman.phone,
+      phone: normalizePhoneNumber(foreman.phone),
       siteId: foreman.siteId || '',
     });
+    ensureSites();
     setIsModalOpen(true);
   };
 
@@ -306,7 +300,7 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
             />
           </Input>
           <TouchableOpacity
-            onPress={() => { resetForm(); setIsModalOpen(true); }}
+            onPress={handleOpenAddModal}
             style={styles.addButton}
             activeOpacity={0.85}
           >
@@ -410,7 +404,7 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
                   : (language === 'hi' ? 'श्रमिक उपस्थिति और ट्रैकिंग सौंपने के लिए अपना पहला साइट पर्यवेक्षक जोड़ें।' : language === 'bn' ? 'শ্রমিক উপস্থিতি ও ট্র্যাকিং পরিচালনার জন্য আপনার প্রথম সাইট সুপারভাইজার যুক্ত করুন।' : 'Add your first site foreman to delegate worker attendance and tracking.')}
               </Text>
               <TouchableOpacity
-                onPress={() => { resetForm(); setIsModalOpen(true); }}
+                onPress={handleOpenAddModal}
                 style={styles.emptyCta}
                 activeOpacity={0.85}
               >
@@ -431,10 +425,10 @@ export function ForemenTab({ accessToken }: ForemenTabProps) {
         subtitle={t('foremen.directorySubtitle')}
         onSubmit={handleSubmit}
         submitLabel={editingForeman ? t('common.save') : t('foremen.addForeman')}
-        loading={loading}
+        loading={submitting}
         submitDisabled={
-          !formData.name.trim() ||
-          formData.phone.trim().replace(/\D/g, '').length !== 10
+          !(formData.name || '').trim() ||
+          normalizePhoneNumber(formData.phone).length !== 10
         }
       >
         <Text style={formStyles.sectionHeader}>

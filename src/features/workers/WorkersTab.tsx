@@ -26,31 +26,9 @@ import { WorkerDetailView } from './WorkerDetailView';
 import { useTranslation } from '@/i18n';
 import { ListSkeleton } from '@/components/shared/Skeleton';
 import { EmptyState } from '@/components/shared/EmptyState';
+import { useReferenceData, WorkerRecord } from '@/context/ReferenceDataContext';
 
-interface Worker {
-  id: string;
-  name: string;
-  phone: string;
-  email: string;
-  skillLevel: string;
-  dailyWage: number;
-  overtimeRate?: number;
-  messCharge?: number;
-  status: string;
-  siteId?: string;
-  aadhaar?: string;
-  upiId?: string;
-  bankDetails?: {
-    accountNumber?: string;
-    ifscCode?: string;
-    bankName?: string;
-  };
-}
-
-interface Site {
-  id: string;
-  name: string;
-}
+type Worker = WorkerRecord;
 
 interface WorkersTabProps {
   accessToken?: string;
@@ -211,9 +189,19 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
   const route = useRoute();
   const { t, language } = useTranslation();
   const token = accessToken || (route.params as any)?.accessToken;
-  const [workers, setWorkers] = useState<Worker[]>([]);
-  const [sites, setSites] = useState<Site[]>([]);
-  const [loading, setLoading] = useState(false);
+  const {
+    workers,
+    sites,
+    loadingWorkers: loading,
+    ensureWorkers,
+    ensureSites,
+    refreshWorkers,
+    refreshSites,
+    upsertWorker,
+    removeWorker,
+  } = useReferenceData();
+  const [refreshing, setRefreshing] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedSkillFilter, setSelectedSkillFilter] = useState('All');
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -250,10 +238,10 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
 
   useEffect(() => {
     if (token) {
-      fetchWorkers();
-      fetchSites();
+      ensureWorkers();
+      ensureSites();
     }
-  }, [token]);
+  }, [token, ensureWorkers, ensureSites]);
 
   // Handle hardware / device back button when worker detail is open
   useEffect(() => {
@@ -269,41 +257,14 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
     return () => backSub.remove();
   }, [selectedWorker]);
 
-  const fetchWorkers = async () => {
-    if (!token) return;
-    setLoading(true);
-    try {
-      const response = await fetch(
-        `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/workers`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      const data = await response.json();
-      const list = (data.workers || []).map((w: any) => ({
-        ...w,
-        upiId: (w.upiId || w.upi_id || '').trim(),
-      }));
-      setWorkers(list);
-    } catch (error) {
-      console.error('Error fetching workers:', error);
-      Toast.show({ type: 'error', text1: 'Error', text2: 'Failed to fetch workers' });
-    } finally {
-      setLoading(false);
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    const [workersRes] = await Promise.all([refreshWorkers(), refreshSites()]);
+    if (!workersRes.ok && workersRes.error) {
+      Toast.show({ type: 'error', text1: 'Error', text2: workersRes.error });
     }
-  };
-
-  const fetchSites = async () => {
-    if (!token) return;
-    try {
-      const response = await fetch(
-        `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/sites`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      const data = await response.json();
-      setSites(data.sites || []);
-    } catch (error) {
-      console.error('Error fetching sites:', error);
-    }
-  };
+    setRefreshing(false);
+  }, [refreshWorkers, refreshSites]);
 
   const handleSubmit = async () => {
     if (!token) return;
@@ -338,7 +299,7 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
       return;
     }
 
-    setLoading(true);
+    setSubmitting(true);
     try {
       const otRateNum = formData.overtimeRate.trim() ? parseFloat(formData.overtimeRate) : 100;
       const workerData: any = {
@@ -361,6 +322,7 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
 
       if (cleanAadhaar) workerData.aadhaar = cleanAadhaar;
 
+      let savedWorker: Worker | null = null;
       if (editingWorker) {
         if (formData.password && formData.password.trim().length >= 6) {
           workerData.password = formData.password.trim();
@@ -377,10 +339,11 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
           }
         );
 
+        const data = await response.json().catch(() => ({}));
         if (!response.ok) {
-          const errData = await response.json().catch(() => ({}));
-          throw new Error(errData.error || 'Failed to update worker profile');
+          throw new Error(data.error || 'Failed to update worker profile');
         }
+        savedWorker = data.worker || { ...editingWorker, ...workerData };
         Toast.show({ type: 'success', text1: 'Worker Updated', text2: `${workerData.name} record updated.` });
       } else {
         workerData.password = formData.password.trim();
@@ -397,20 +360,25 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
           }
         );
 
+        const data = await response.json().catch(() => ({}));
         if (!response.ok) {
-          const errData = await response.json().catch(() => ({}));
-          throw new Error(errData.error || 'Failed to create worker account');
+          throw new Error(data.error || 'Failed to create worker account');
         }
+        savedWorker = data.worker || null;
         Toast.show({ type: 'success', text1: 'Worker Enrolled', text2: `${workerData.name} enrolled successfully.` });
       }
 
+      if (savedWorker) {
+        upsertWorker(savedWorker);
+      } else {
+        await refreshWorkers();
+      }
       setIsModalOpen(false);
       resetForm();
-      fetchWorkers();
     } catch (error: any) {
       Toast.show({ type: 'error', text1: 'Operation Failed', text2: error.message || 'Worker saving failed' });
     } finally {
-      setLoading(false);
+      setSubmitting(false);
     }
   };
 
@@ -436,7 +404,7 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
 
               if (!response.ok) throw new Error('Failed to delete worker');
               Toast.show({ type: 'success', text1: 'Worker Removed', text2: `${worker.name} removed.` });
-              fetchWorkers();
+              removeWorker(worker.id);
             } catch (error: any) {
               Toast.show({ type: 'error', text1: 'Error', text2: error.message });
             }
@@ -467,6 +435,7 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
       ifscCode: worker.bankDetails?.ifscCode || '',
       bankName: worker.bankDetails?.bankName || '',
     });
+    ensureSites();
     setIsModalOpen(true);
   };
 
@@ -557,7 +526,7 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
           onEdit={() => handleEdit(workers.find((w) => w.id === selectedWorker.id) || selectedWorker)}
           accessToken={token}
           sites={sites}
-          onWorkerUpdated={fetchWorkers}
+          onWorkerUpdated={refreshWorkers}
         />
       ) : (
         <>
@@ -572,6 +541,7 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
                 style={styles.addWorkerButton}
                 onPress={() => {
                   resetForm();
+                  ensureSites();
                   setIsModalOpen(true);
                 }}
                 activeOpacity={0.85}
@@ -657,8 +627,8 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
                 removeClippedSubviews={Platform.OS === 'android'}
                 showsVerticalScrollIndicator={false}
                 contentContainerStyle={styles.listContent}
-                refreshing={loading}
-                onRefresh={fetchWorkers}
+                refreshing={refreshing}
+                onRefresh={onRefresh}
                 ListEmptyComponent={
                   searchTerm || selectedSkillFilter !== 'All' ? (
                     <EmptyState
@@ -687,7 +657,11 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
                           : `Tap below to onboard your first construction worker.`
                       }
                       actionLabel={`+ ${t('workers.addWorker')}`}
-                      onAction={() => setIsModalOpen(true)}
+                      onAction={() => {
+                        resetForm();
+                        ensureSites();
+                        setIsModalOpen(true);
+                      }}
                     />
                   )
                 }
@@ -700,16 +674,16 @@ export function WorkersTab({ accessToken }: WorkersTabProps) {
       {/* 5. ONBOARDING / EDIT FULL SCREEN FORM */}
       <FormModal
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
+        onClose={() => { setIsModalOpen(false); resetForm(); }}
         title={editingWorker ? t('workers.editWorker') : t('workers.addWorker')}
         subtitle={editingWorker ? t('workers.directorySubtitle') : t('workers.directorySubtitle')}
         submitLabel={editingWorker ? t('common.save') : t('workers.addWorker')}
         onSubmit={handleSubmit}
-        loading={loading}
+        loading={submitting}
         submitDisabled={
-          !formData.name.trim() ||
-          !formData.phone.trim() ||
-          !formData.dailyWage.trim()
+          !(formData.name || '').trim() ||
+          !(formData.phone || '').trim() ||
+          !(formData.dailyWage || '').trim()
         }
       >
         <Text style={formStyles.sectionHeader}>

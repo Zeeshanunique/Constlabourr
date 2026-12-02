@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useContext, useCallback } from 'react';
+import React, { useState, useEffect, useContext, useCallback, useMemo } from 'react';
 import {
   View,
   ScrollView,
@@ -13,6 +13,7 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppContext } from '../context/AppContext';
+import { useReferenceData } from '../context/ReferenceDataContext';
 import { MaterialIcons } from '@expo/vector-icons';
 import { projectId } from '../utils/supabase/info';
 import {
@@ -62,79 +63,62 @@ export function ModernContractorDashboard({ accessToken }: ContractorDashboardPr
   const token = accessToken || (route.params as any)?.accessToken;
   const { language, setLanguage, t } = useTranslation();
 
+  const { sites, ensureSites, refreshSites } = useReferenceData();
   const [stats, setStats] = useState<Stats | null>(null);
-  const [sites, setSites] = useState<Site[]>([]);
   const [selectedSiteId, setSelectedSiteId] = useState<string>('all');
-  const [selectedSiteName, setSelectedSiteName] = useState('All Active Sites');
   const [showSiteModal, setShowSiteModal] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const activeSelectedSiteId =
+    selectedSiteId === 'all' || sites.some((s) => s.id === selectedSiteId)
+      ? selectedSiteId
+      : 'all';
+
+  const selectedSiteName = useMemo(() => {
+    if (activeSelectedSiteId === 'all') return 'All Active Sites';
+    return sites.find((s) => s.id === activeSelectedSiteId)?.name || 'All Active Sites';
+  }, [activeSelectedSiteId, sites]);
+
+  useEffect(() => {
+    if (selectedSiteId !== 'all' && sites.length > 0 && !sites.some((s) => s.id === selectedSiteId)) {
+      setSelectedSiteId('all');
+    }
+  }, [sites, selectedSiteId]);
+
   useEffect(() => {
     if (token) {
-      fetchSites();
+      ensureSites();
       fetchStats('all');
     }
-  }, [token]);
+  }, [token, ensureSites]);
 
   useFocusEffect(
     useCallback(() => {
       if (token) {
-        if (sites.length === 0) {
-          fetchSites();
-        }
-        fetchStats(selectedSiteId);
+        ensureSites();
+        fetchStats(activeSelectedSiteId);
       }
-    }, [token, selectedSiteId, sites.length])
+    }, [token, activeSelectedSiteId, ensureSites])
   );
-
-  const fetchSites = async () => {
-    if (!token) return;
-    try {
-      const localDeviceSessionId = await AsyncStorage.getItem('@constlabour_device_session_id');
-      const response = await fetch(
-        `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/sites`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            ...(localDeviceSessionId ? { 'x-device-session-id': localDeviceSessionId } : {}),
-          },
-        }
-      );
-      if (response.status === 401 || response.status === 403) {
-        context?.handleUnauthorized();
-        return;
-      }
-      if (response.ok) {
-        const data = await response.json();
-        if (data.sites && Array.isArray(data.sites)) {
-          setSites(data.sites);
-        }
-      }
-    } catch (error) {
-      console.error('Error fetching sites:', error);
-    }
-  };
 
   const fetchStats = async (siteIdParam?: string) => {
     if (!token) return;
-    const currentSiteId = siteIdParam !== undefined ? siteIdParam : selectedSiteId;
+    const currentSiteId = siteIdParam !== undefined ? siteIdParam : activeSelectedSiteId;
     setLoading(true);
     try {
-      const localDeviceSessionId = await AsyncStorage.getItem('@constlabour_device_session_id');
       const query = currentSiteId && currentSiteId !== 'all' ? `?siteId=${currentSiteId}` : '';
       const response = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/dashboard/stats${query}`,
         {
           headers: {
             Authorization: `Bearer ${token}`,
-            ...(localDeviceSessionId ? { 'x-device-session-id': localDeviceSessionId } : {}),
           },
         }
       );
 
-      if (response.status === 401 || response.status === 403) {
+      if (response.status === 401) {
         context?.handleUnauthorized();
         return;
       }
@@ -145,9 +129,6 @@ export function ModernContractorDashboard({ accessToken }: ContractorDashboardPr
       if (data.stats) {
         setStats(data.stats);
         setError(null);
-      }
-      if (data.sites && (!sites || sites.length === 0)) {
-        setSites(data.sites);
       }
     } catch (err: any) {
       console.error('Error fetching stats:', err);
@@ -172,16 +153,15 @@ export function ModernContractorDashboard({ accessToken }: ContractorDashboardPr
     );
   };
 
-  const handleSelectSite = (siteId: string, siteName: string) => {
+  const handleSelectSite = (siteId: string, _siteName: string) => {
     setSelectedSiteId(siteId);
-    setSelectedSiteName(siteName);
     setShowSiteModal(false);
     fetchStats(siteId);
   };
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await Promise.all([fetchSites(), fetchStats(selectedSiteId)]);
+    await Promise.all([refreshSites(), fetchStats(activeSelectedSiteId)]);
     setRefreshing(false);
   };
 

@@ -101,10 +101,8 @@ export function ModernLabourDashboard({ accessToken }: LabourDashboardProps) {
     if (!token) return;
     setError(null);
     try {
-      const localDeviceSessionId = await AsyncStorage.getItem('@constlabour_device_session_id');
       const headers: Record<string, string> = {
         Authorization: `Bearer ${token}`,
-        ...(localDeviceSessionId ? { 'x-device-session-id': localDeviceSessionId } : {}),
       };
       const now = new Date();
       const currentYear = now.getFullYear();
@@ -157,7 +155,7 @@ export function ModernLabourDashboard({ accessToken }: LabourDashboardProps) {
 
         if (
           profSettled.status === 'fulfilled' &&
-          (profSettled.value.status === 401 || profSettled.value.status === 403)
+          profSettled.value.status === 401
         ) {
           context?.handleUnauthorized();
           return;
@@ -187,7 +185,7 @@ export function ModernLabourDashboard({ accessToken }: LabourDashboardProps) {
 
         if (
           profSettled.status === 'fulfilled' &&
-          (profSettled.value.status === 401 || profSettled.value.status === 403)
+          profSettled.value.status === 401
         ) {
           context?.handleUnauthorized();
           return;

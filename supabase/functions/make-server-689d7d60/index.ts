@@ -4,28 +4,13 @@ import * as db from "./db.ts";
 
 const app = new Hono();
 
-app.use("/*", cors({ origin: "*", allowHeaders: ["Content-Type", "Authorization", "x-device-session-id"], allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"], exposeHeaders: ["Content-Length"], maxAge: 600 }));
+app.use("/*", cors({ origin: "*", allowHeaders: ["Content-Type", "Authorization"], allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"], exposeHeaders: ["Content-Length"], maxAge: 600 }));
 
 async function authUser(c: any) {
   const t = c.req.header('Authorization')?.split(' ')[1];
   if (!t) return null;
   const { data: { user }, error } = await db.supabase.auth.getUser(t);
   if (error || !user) return null;
-
-  // Single-device session enforcement
-  const clientSessionId = c.req.header('x-device-session-id');
-  if (clientSessionId) {
-    const { data: profile } = await db.supabase
-      .from('profiles')
-      .select('device_session_id')
-      .eq('id', user.id)
-      .maybeSingle();
-    if (profile?.device_session_id && profile.device_session_id !== clientSessionId) {
-      console.warn(`Device session mismatch for user ${user.id}: client=${clientSessionId}, db=${profile.device_session_id}`);
-      return null; // Triggers 401 Unauthorized for previous device!
-    }
-  }
-
   return user;
 }
 
@@ -99,7 +84,7 @@ app.post("/make-server-689d7d60/auth/register", async (c) => {
 // LOGIN WITH PHONE & PASSWORD
 app.post("/make-server-689d7d60/auth/login-phone", async (c) => {
   try {
-    const { phone, password, deviceSessionId } = await c.req.json();
+    const { phone, password } = await c.req.json();
     if (!phone || !password) {
       return c.json({ error: 'Mobile number and password are required' }, 400);
     }
@@ -148,11 +133,6 @@ app.post("/make-server-689d7d60/auth/login-phone", async (c) => {
       return c.json({ error: 'Incorrect password. Please try again or check your password.' }, 401);
     }
 
-    if (deviceSessionId) {
-      await db.supabase.from('profiles').update({ device_session_id: deviceSessionId }).eq('id', profile.id);
-      profile.deviceSessionId = deviceSessionId;
-    }
-
     return c.json({
       success: true,
       session: signInData.session,
@@ -183,18 +163,9 @@ app.get("/make-server-689d7d60/auth/profile", async (c) => {
     let profile = await db.getProfile(user.id);
     if (!profile) profile = { id: user.id, email: user.email, role: 'contractor', name: user.email };
 
-    const clientSessionId = c.req.header('x-device-session-id');
-    const isDeviceMismatch = Boolean(
-      clientSessionId &&
-      profile.deviceSessionId &&
-      profile.deviceSessionId !== clientSessionId
-    );
-
     return c.json({
       profile,
       user: profile,
-      isDeviceMismatch,
-      activeDeviceSessionId: profile.deviceSessionId,
     });
   } catch (e: any) { return c.json({ error: e.message }, 500); }
 });
@@ -213,7 +184,6 @@ app.put("/make-server-689d7d60/auth/profile", async (c) => {
     }
 
     if (body.name !== undefined) profile.name = String(body.name).trim();
-    if (body.deviceSessionId !== undefined) profile.deviceSessionId = body.deviceSessionId;
     if (body.email !== undefined && String(body.email).trim()) {
       profile.email = String(body.email).trim().toLowerCase();
     }
@@ -222,25 +192,6 @@ app.put("/make-server-689d7d60/auth/profile", async (c) => {
     await db.upsertProfile(profile);
     return c.json({ success: true, profile });
   } catch (e: any) { return c.json({ error: e.message }, 500); }
-});
-
-// SINGLE-DEVICE SESSION TAKEOVER
-app.post("/make-server-689d7d60/auth/takeover-session", async (c) => {
-  try {
-    const t = c.req.header('Authorization')?.split(' ')[1];
-    if (!t) return c.json({ error: 'Unauthorized' }, 401);
-    const { data: { user }, error } = await db.supabase.auth.getUser(t);
-    if (error || !user) return c.json({ error: 'Unauthorized' }, 401);
-
-    const body = await c.req.json();
-    const newSessionId = body.deviceSessionId || ('dev_' + Math.random().toString(36).substring(2) + Date.now().toString(36));
-
-    await db.supabase.from('profiles').update({ device_session_id: newSessionId }).eq('id', user.id);
-    const profile = await db.getProfile(user.id);
-    return c.json({ success: true, deviceSessionId: newSessionId, profile });
-  } catch (e: any) {
-    return c.json({ error: e.message }, 500);
-  }
 });
 
 // WORKERS
@@ -399,7 +350,7 @@ app.post("/make-server-689d7d60/foremen", async (c) => {
     if (!body.name || !body.phone) {
       return c.json({ error: 'Foreman name and mobile number are required' }, 400);
     }
-    const cleanPhone = body.phone.replace(/\D/g, '').slice(0, 10);
+    const cleanPhone = db.normalizePhoneNumber(body.phone);
     if (cleanPhone.length !== 10) {
       return c.json({ error: 'Mobile number must be exactly 10 digits' }, 400);
     }
@@ -411,7 +362,7 @@ app.post("/make-server-689d7d60/foremen", async (c) => {
     }
 
     // Check email uniqueness if email provided
-    let cleanEmail = body.email ? body.email.trim().toLowerCase() : null;
+    let cleanEmail = body.email ? String(body.email).trim().toLowerCase() : null;
     if (cleanEmail) {
       const existingEmail = await db.getProfileByEmail(cleanEmail);
       if (existingEmail) {
@@ -421,26 +372,36 @@ app.post("/make-server-689d7d60/foremen", async (c) => {
 
     const authEmail = cleanEmail || `${cleanPhone}@constlabour.com`;
     const password = body.password || 'foreman123';
+    const assignedSiteId = body.siteId ? String(body.siteId).trim() : null;
 
     const { data: authData, error: authError } = await db.supabase.auth.admin.createUser({
       email: authEmail,
       password,
       email_confirm: true,
-      user_metadata: { name: body.name, role: 'foreman', phone: cleanPhone },
+      user_metadata: { name: String(body.name).trim(), role: 'foreman', phone: cleanPhone },
     });
     if (authError) return c.json({ error: authError.message }, 400);
 
     const foreman = {
       id: authData.user.id,
       contractorId,
-      name: body.name,
+      name: String(body.name).trim(),
       phone: cleanPhone,
       email: cleanEmail,
       role: 'foreman',
-      siteId: body.siteId || null,
+      siteId: assignedSiteId,
       createdAt: new Date().toISOString(),
     };
     await db.upsertProfile(foreman);
+
+    // Synchronize sites.foreman_id when creating a foreman assigned to a site with no primary foreman
+    if (assignedSiteId) {
+      const targetSite = await db.getSite(assignedSiteId);
+      if (targetSite && !targetSite.foremanId) {
+        await db.updateSite(assignedSiteId, { foremanId: foreman.id, updatedAt: new Date().toISOString() });
+      }
+    }
+
     return c.json({ success: true, foreman });
   } catch (e: any) { return c.json({ error: e.message }, 500); }
 });
@@ -452,7 +413,16 @@ app.get("/make-server-689d7d60/foremen", async (c) => {
     const contractorId = await getContractorId(user.id);
     const foremen = await db.getForemenByContractor(contractorId!);
     const sites = await db.getSitesByContractor(contractorId!);
-    const result = foremen.map((f: any) => { const site = sites.find((s: any) => s.id === f.siteId); return { ...f, siteName: site ? site.name : null }; });
+    const result = foremen.map((f: any) => {
+      const directSite = sites.find((s: any) => s.id === f.siteId);
+      const reverseSite = !directSite ? sites.find((s: any) => s.foremanId === f.id) : null;
+      const resolvedSite = directSite || reverseSite;
+      return {
+        ...f,
+        siteId: f.siteId || resolvedSite?.id || null,
+        siteName: resolvedSite ? resolvedSite.name : null,
+      };
+    });
     return c.json({ foremen: result });
   } catch (e: any) { return c.json({ error: e.message }, 500); }
 });
@@ -467,8 +437,8 @@ app.put("/make-server-689d7d60/foremen/:id", async (c) => {
     if (!foreman) return c.json({ error: 'Foreman not found' }, 404);
 
     let cleanPhone = foreman.phone;
-    if (body.phone) {
-      cleanPhone = body.phone.replace(/\D/g, '').slice(0, 10);
+    if (body.phone !== undefined && body.phone !== null && String(body.phone).trim() !== '') {
+      cleanPhone = db.normalizePhoneNumber(String(body.phone));
       if (cleanPhone.length !== 10) {
         return c.json({ error: 'Mobile number must be exactly 10 digits' }, 400);
       }
@@ -480,7 +450,7 @@ app.put("/make-server-689d7d60/foremen/:id", async (c) => {
 
     let cleanEmail = foreman.email;
     if (body.email !== undefined) {
-      cleanEmail = body.email ? body.email.trim().toLowerCase() : null;
+      cleanEmail = body.email ? String(body.email).trim().toLowerCase() : null;
       if (cleanEmail) {
         const existingEmail = await db.getProfileByEmail(cleanEmail);
         if (existingEmail && existingEmail.id !== foremanId) {
@@ -489,19 +459,42 @@ app.put("/make-server-689d7d60/foremen/:id", async (c) => {
       }
     }
 
-    if (body.password) {
-      const { error } = await db.supabase.auth.admin.updateUserById(foremanId, { password: body.password });
+    if (body.password && String(body.password).trim().length >= 6) {
+      const { error } = await db.supabase.auth.admin.updateUserById(foremanId, { password: String(body.password).trim() });
       if (error) return c.json({ error: 'Failed to update password' }, 400);
     }
+
+    const nextSiteId = body.siteId !== undefined ? (body.siteId ? String(body.siteId).trim() : null) : foreman.siteId;
+
     const updated = {
       ...foreman,
-      name: body.name || foreman.name,
+      name: body.name ? String(body.name).trim() : foreman.name,
       phone: cleanPhone,
       email: cleanEmail,
-      siteId: body.siteId !== undefined ? body.siteId : foreman.siteId,
+      siteId: nextSiteId,
       updatedAt: new Date().toISOString(),
     };
     await db.upsertProfile(updated);
+
+    // Keep sites.foreman_id synchronized with foreman site reassignment
+    if (body.siteId !== undefined) {
+      const { data: prevSites } = await db.supabase
+        .from('sites')
+        .select('id')
+        .eq('foreman_id', foremanId);
+      for (const ps of prevSites || []) {
+        if (ps.id !== nextSiteId) {
+          await db.supabase.from('sites').update({ foreman_id: null, updated_at: new Date().toISOString() }).eq('id', ps.id);
+        }
+      }
+      if (nextSiteId) {
+        const targetSite = await db.getSite(nextSiteId);
+        if (targetSite && !targetSite.foremanId) {
+          await db.updateSite(nextSiteId, { foremanId, updatedAt: new Date().toISOString() });
+        }
+      }
+    }
+
     return c.json({ success: true, foreman: updated });
   } catch (e: any) { return c.json({ error: e.message }, 500); }
 });
@@ -513,6 +506,7 @@ app.delete("/make-server-689d7d60/foremen/:id", async (c) => {
     const foremanId = c.req.param('id');
     const foreman = await db.getProfile(foremanId);
     if (!foreman) return c.json({ error: 'Foreman not found' }, 404);
+    await db.supabase.from('sites').update({ foreman_id: null, updated_at: new Date().toISOString() }).eq('foreman_id', foremanId);
     await db.supabase.auth.admin.deleteUser(foremanId);
     await db.deleteProfile(foremanId);
     return c.json({ success: true });
@@ -526,8 +520,12 @@ app.post("/make-server-689d7d60/sites", async (c) => {
     if (!user) return c.json({ error: 'Unauthorized' }, 401);
     const contractorId = await getContractorId(user.id);
     const body = await c.req.json();
-    const site = { id: crypto.randomUUID(), contractorId, name: body.name, address: body.address, startDate: body.startDate, endDate: body.endDate || null, foremanId: body.foremanId || null, geoFence: body.geoFence || null, status: 'active', createdAt: new Date().toISOString() };
+    const assignedForemanId = body.foremanId ? String(body.foremanId).trim() : null;
+    const site = { id: crypto.randomUUID(), contractorId, name: body.name, address: body.address, startDate: body.startDate || null, endDate: body.endDate || null, foremanId: assignedForemanId, geoFence: body.geoFence || null, status: 'active', createdAt: new Date().toISOString() };
     await db.insertSite(site);
+    if (assignedForemanId) {
+      await db.supabase.from('profiles').update({ site_id: site.id, updated_at: new Date().toISOString() }).eq('id', assignedForemanId);
+    }
     return c.json({ success: true, site });
   } catch (e: any) { return c.json({ error: e.message }, 500); }
 });
@@ -550,8 +548,33 @@ app.put("/make-server-689d7d60/sites/:id", async (c) => {
     const body = await c.req.json();
     const site = await db.getSite(siteId);
     if (!site) return c.json({ error: 'Site not found' }, 404);
-    const updated = { ...site, ...body, updatedAt: new Date().toISOString() };
+    const nextForemanId = body.foremanId !== undefined ? (body.foremanId ? String(body.foremanId).trim() : null) : site.foremanId;
+    const updated = {
+      ...site,
+      ...body,
+      startDate: body.startDate !== undefined ? (body.startDate || null) : site.startDate,
+      endDate: body.endDate !== undefined ? (body.endDate || null) : site.endDate,
+      foremanId: nextForemanId,
+      updatedAt: new Date().toISOString(),
+    };
     await db.updateSite(siteId, updated);
+
+    if (body.foremanId !== undefined) {
+      if (site.foremanId && site.foremanId !== nextForemanId) {
+        await db.supabase
+          .from('profiles')
+          .update({ site_id: null, updated_at: new Date().toISOString() })
+          .eq('id', site.foremanId)
+          .eq('site_id', siteId);
+      }
+      if (nextForemanId) {
+        await db.supabase
+          .from('profiles')
+          .update({ site_id: siteId, updated_at: new Date().toISOString() })
+          .eq('id', nextForemanId);
+      }
+    }
+
     return c.json({ success: true, site: updated });
   } catch (e: any) { return c.json({ error: e.message }, 500); }
 });
@@ -563,6 +586,7 @@ app.delete("/make-server-689d7d60/sites/:id", async (c) => {
     const siteId = c.req.param('id');
     const site = await db.getSite(siteId);
     if (!site) return c.json({ error: 'Site not found' }, 404);
+    await db.supabase.from('profiles').update({ site_id: null, updated_at: new Date().toISOString() }).eq('site_id', siteId);
     await db.deleteSite(siteId);
     return c.json({ success: true });
   } catch (e: any) { return c.json({ error: e.message }, 500); }

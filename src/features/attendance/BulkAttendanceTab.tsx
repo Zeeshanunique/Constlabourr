@@ -8,6 +8,7 @@ import { useRoute } from '@react-navigation/native';
 import Toast from 'react-native-toast-message';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { theme } from '@/styles/theme';
+import { useReferenceData } from '@/context/ReferenceDataContext';
 
 interface Worker {
   id: string;
@@ -31,6 +32,7 @@ interface BulkAttendanceTabProps {
 export function BulkAttendanceTab({ accessToken }: BulkAttendanceTabProps) {
   const route = useRoute();
   const token = accessToken || (route.params as any)?.accessToken;
+  const { markAttendanceDirty } = useReferenceData();
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [sites, setSites] = useState<Site[]>([]);
   const [selectedSite, setSelectedSite] = useState('');
@@ -149,7 +151,10 @@ export function BulkAttendanceTab({ accessToken }: BulkAttendanceTabProps) {
         )
       );
 
-      await Promise.all(promises);
+      const responses = await Promise.all(promises);
+      if (responses.some((r) => r.ok)) {
+        markAttendanceDirty();
+      }
 
       Toast.show({
         type: 'success',

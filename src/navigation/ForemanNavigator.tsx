@@ -19,8 +19,8 @@ export type ForemanTabParamList = {
 
 const Tab = createBottomTabNavigator<ForemanTabParamList>();
 
-export function ForemanNavigator({ route }: { route: any }) {
-  const accessToken = route.params?.accessToken;
+export function ForemanNavigator({ route, accessToken: propToken }: { route?: any; accessToken?: string }) {
+  const accessToken = propToken || route?.params?.accessToken;
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   

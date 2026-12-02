@@ -161,18 +161,16 @@ export function ModernForemanDashboard({ accessToken }: ForemanDashboardProps) {
     if (!token) return;
     setLoading(true);
     try {
-      const localDeviceSessionId = await AsyncStorage.getItem('@constlabour_device_session_id');
       const response = await fetch(
         `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/foreman/stats`,
         {
           headers: {
             Authorization: `Bearer ${token}`,
-            ...(localDeviceSessionId ? { 'x-device-session-id': localDeviceSessionId } : {}),
           },
         }
       );
 
-      if (response.status === 401 || response.status === 403) {
+      if (response.status === 401) {
         context?.handleUnauthorized();
         return;
       }

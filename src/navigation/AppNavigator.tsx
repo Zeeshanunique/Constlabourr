@@ -22,16 +22,26 @@ export function AppNavigator({ role, accessToken }: { role: UserRole; accessToke
     <Stack.Navigator screenOptions={{ headerShown: false }}>
       {role === 'contractor' && (
         <>
-          <Stack.Screen name="Contractor" component={ContractorNavigator} initialParams={{ accessToken }} />
-          <Stack.Screen name="Reports" component={ReportsTab} initialParams={{ accessToken }} />
-          <Stack.Screen name="Agreements" component={AgreementTab} initialParams={{ accessToken }} />
+          <Stack.Screen name="Contractor">
+            {(props) => <ContractorNavigator {...props} accessToken={accessToken} />}
+          </Stack.Screen>
+          <Stack.Screen name="Reports">
+            {(props) => <ReportsTab {...props} accessToken={accessToken} />}
+          </Stack.Screen>
+          <Stack.Screen name="Agreements">
+            {(props) => <AgreementTab {...props} accessToken={accessToken} />}
+          </Stack.Screen>
         </>
       )}
       {role === 'foreman' && (
-        <Stack.Screen name="Foreman" component={ForemanNavigator} initialParams={{ accessToken }} />
+        <Stack.Screen name="Foreman">
+          {(props) => <ForemanNavigator {...props} accessToken={accessToken} />}
+        </Stack.Screen>
       )}
       {role === 'labour' && (
-        <Stack.Screen name="Labour" component={LabourNavigator} initialParams={{ accessToken }} />
+        <Stack.Screen name="Labour">
+          {(props) => <LabourNavigator {...props} accessToken={accessToken} />}
+        </Stack.Screen>
       )}
     </Stack.Navigator>
   );

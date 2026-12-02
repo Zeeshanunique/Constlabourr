@@ -25,8 +25,8 @@ export type ContractorTabParamList = {
 
 const Tab = createBottomTabNavigator<ContractorTabParamList>();
 
-export function ContractorNavigator({ route }: { route: any }) {
-  const accessToken = route.params?.accessToken;
+export function ContractorNavigator({ route, accessToken: propToken }: { route?: any; accessToken?: string }) {
+  const accessToken = propToken || route?.params?.accessToken;
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useContext, useCallback } from 'react';
+import React, { useState, useEffect, useContext, useCallback, useMemo } from 'react';
 import {
   View,
   StyleSheet,
@@ -19,6 +19,7 @@ import { projectId } from '@/utils/supabase/info';
 import { useRoute, useFocusEffect } from '@react-navigation/native';
 import Toast from 'react-native-toast-message';
 import { AppContext } from '@/context/AppContext';
+import { useReferenceData, SiteRecord } from '@/context/ReferenceDataContext';
 import { colors, shadows, radii } from '@/styles/theme';
 import { FormField } from '@/components/shared/FormField';
 import { useTranslation } from '@/i18n';
@@ -103,8 +104,15 @@ export function AttendanceTab({ accessToken }: AttendanceTabProps) {
   const userRole = context?.user?.role;
   const isForeman = userRole === 'foreman';
 
-  const [workers, setWorkers] = useState<Worker[]>([]);
-  const [sites, setSites] = useState<Site[]>([]);
+  const {
+    workers,
+    sites: allSites,
+    ensureWorkers,
+    ensureSites,
+    refreshWorkers,
+    refreshSites,
+    markAttendanceDirty,
+  } = useReferenceData();
   const [attendance, setAttendance] = useState<Attendance[]>([]);
   const [selectedDate, setSelectedDate] = useState(getTodayStr());
   const [selectedSite, setSelectedSite] = useState('');
@@ -132,12 +140,33 @@ export function AttendanceTab({ accessToken }: AttendanceTabProps) {
   const [customOvertime, setCustomOvertime] = useState('');
   const [customOvertimeRate, setCustomOvertimeRate] = useState('100');
 
+  const sites = useMemo(() => {
+    if (isForeman && context?.user?.id) {
+      const userId = context.user.id;
+      return allSites.filter(
+        (s: SiteRecord) => s.foremanId === userId || (context.user as any)?.siteId === s.id
+      );
+    }
+    return allSites;
+  }, [allSites, isForeman, context?.user?.id, (context?.user as any)?.siteId]);
+
+  useEffect(() => {
+    if (sites.length === 0) {
+      if (selectedSite) setSelectedSite('');
+      setAttendance([]);
+      return;
+    }
+    if (!selectedSite || !sites.some((s) => s.id === selectedSite)) {
+      setSelectedSite(sites[0].id);
+    }
+  }, [sites, selectedSite]);
+
   useEffect(() => {
     if (token) {
-      fetchWorkers();
-      fetchSites();
+      ensureWorkers();
+      ensureSites();
     }
-  }, [token, isForeman]);
+  }, [token, ensureWorkers, ensureSites]);
 
   // Screen focus & dependency-triggered attendance fetch (deduplicated)
   useFocusEffect(
@@ -147,46 +176,6 @@ export function AttendanceTab({ accessToken }: AttendanceTabProps) {
       }
     }, [selectedSite, selectedDate, selectedShift, token])
   );
-
-  const fetchWorkers = async () => {
-    if (!token) return;
-    try {
-      const response = await fetch(
-        `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/workers`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      const data = await response.json();
-      setWorkers(data.workers || []);
-    } catch (error) {
-      console.error('Error fetching workers:', error);
-    }
-  };
-
-  const fetchSites = async () => {
-    if (!token) return;
-    try {
-      const response = await fetch(
-        `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/sites`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      const data = await response.json();
-      const fetchedSites = data.sites || [];
-
-      if (isForeman && context?.user?.id) {
-        const userId = context.user.id;
-        const foremanSites = fetchedSites.filter(
-          (s: Site) => s.foremanId === userId || (context.user as any)?.siteId === s.id
-        );
-        setSites(foremanSites);
-        if (foremanSites.length > 0) setSelectedSite(foremanSites[0].id);
-      } else {
-        setSites(fetchedSites);
-        if (fetchedSites.length > 0 && !selectedSite) setSelectedSite(fetchedSites[0].id);
-      }
-    } catch (error) {
-      console.error('Error fetching sites:', error);
-    }
-  };
 
   const currentShiftKey = selectedShift === 'Night Shift' ? 'night' : 'day';
 
@@ -491,6 +480,7 @@ export function AttendanceTab({ accessToken }: AttendanceTabProps) {
           text1: 'Attendance Updated',
           text2: `${worker?.name || 'Worker'} marked as ${status.toUpperCase()}`,
         });
+        markAttendanceDirty();
         fetchAttendance();
       } else {
         // CREATE new record via POST
@@ -529,6 +519,7 @@ export function AttendanceTab({ accessToken }: AttendanceTabProps) {
           text1: 'Attendance Marked',
           text2: `${worker?.name || 'Worker'} marked as ${status.toUpperCase()}`,
         });
+        markAttendanceDirty();
         fetchAttendance();
       }
     } catch (error: any) {
@@ -607,6 +598,7 @@ export function AttendanceTab({ accessToken }: AttendanceTabProps) {
         text1: 'Check-In Recorded',
         text2: `${worker?.name || 'Worker'} checked in at ${formatDisplayTime(timeStr)}`,
       });
+      markAttendanceDirty();
       fetchAttendance();
     } catch (error: any) {
       Toast.show({ type: 'error', text1: 'Check-In Failed', text2: error.message });
@@ -665,6 +657,7 @@ export function AttendanceTab({ accessToken }: AttendanceTabProps) {
         text1: 'Check-Out Recorded',
         text2: `${worker?.name || 'Worker'} checked out at ${formatDisplayTime(timeStr)}`,
       });
+      markAttendanceDirty();
       fetchAttendance();
     } catch (error: any) {
       Toast.show({ type: 'error', text1: 'Check-Out Failed', text2: error.message });
@@ -735,7 +728,10 @@ export function AttendanceTab({ accessToken }: AttendanceTabProps) {
         }
       });
 
-      await Promise.all(promises);
+      const responses = await Promise.all(promises);
+      if (responses.some((r) => r.ok)) {
+        markAttendanceDirty();
+      }
 
       Toast.show({
         type: 'success',
@@ -816,6 +812,7 @@ export function AttendanceTab({ accessToken }: AttendanceTabProps) {
           text2: `Status saved as ${modalStatus.toUpperCase()}`,
         });
         setShowEditModal(false);
+        markAttendanceDirty();
         fetchAttendance();
       } else {
         throw new Error('Failed to update record');
@@ -850,6 +847,7 @@ export function AttendanceTab({ accessToken }: AttendanceTabProps) {
               if (response.ok) {
                 Toast.show({ type: 'success', text1: 'Removed', text2: 'Attendance record deleted' });
                 setShowEditModal(false);
+                markAttendanceDirty();
                 fetchAttendance();
               }
             } catch (error: any) {
@@ -863,7 +861,7 @@ export function AttendanceTab({ accessToken }: AttendanceTabProps) {
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await Promise.all([fetchWorkers(), fetchSites(), fetchAttendance()]);
+    await Promise.all([refreshWorkers(), refreshSites(), fetchAttendance()]);
     setRefreshing(false);
   };
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
-import { useRoute } from '@react-navigation/native';
+import { useRoute, useFocusEffect } from '@react-navigation/native';
 import Toast from 'react-native-toast-message';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import DateTimePicker, { DateTimePickerAndroid, DateTimePickerEvent } from '@react-native-community/datetimepicker';
@@ -26,6 +26,7 @@ import { File as ExpoFile } from 'expo-file-system';
 import { projectId } from '@/utils/supabase/info';
 import { colors, shadows, radii } from '@/styles/theme';
 import { useTranslation } from '@/i18n';
+import { useReferenceData } from '@/context/ReferenceDataContext';
 
 // ==========================================
 // INTERFACES & ARCHITECTURE MODELS
@@ -169,9 +170,19 @@ export function PayrollTab({ accessToken }: PayrollTabProps) {
   const token = accessToken || (route.params as any)?.accessToken;
   const { language, setLanguage, t } = useTranslation();
 
-  // Raw data from Supabase
-  const [workers, setWorkers] = useState<Worker[]>([]);
-  const [sites, setSites] = useState<Site[]>([]);
+  // Shared cached reference data + dynamic financial records from Supabase
+  const {
+    workers,
+    sites,
+    ensureWorkers,
+    ensureSites,
+    refreshWorkers,
+    refreshSites,
+    attendanceRevision,
+  } = useReferenceData();
+  const attendanceRevisionRef = useRef(attendanceRevision);
+  attendanceRevisionRef.current = attendanceRevision;
+  const syncedAttendanceRevisionRef = useRef(0);
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
   const [advances, setAdvances] = useState<AdvanceRecord[]>([]);
   const [allSettlements, setAllSettlements] = useState<SettlementRecord[]>([]);
@@ -255,6 +266,14 @@ export function PayrollTab({ accessToken }: PayrollTabProps) {
     }
   }, [token, startDate, endDate, selectedSiteId]);
 
+  useFocusEffect(
+    useCallback(() => {
+      if (token && syncedAttendanceRevisionRef.current !== attendanceRevisionRef.current) {
+        loadAllPayrollData(false, attendanceRecords.length > 0);
+      }
+    }, [token, startDate, endDate, selectedSiteId, attendanceRecords.length])
+  );
+
   const loadSettlementsFromStorage = async () => {
     try {
       const stored = await AsyncStorage.getItem(STORAGE_SETTLEMENTS_KEY);
@@ -275,29 +294,26 @@ export function PayrollTab({ accessToken }: PayrollTabProps) {
     }
   };
 
-  const loadAllPayrollData = async () => {
+  useEffect(() => {
+    if (selectedSiteId !== 'all' && sites.length > 0 && !sites.some((s) => s.id === selectedSiteId)) {
+      setSelectedSiteId('all');
+    }
+  }, [sites, selectedSiteId]);
+
+  const loadAllPayrollData = async (isPullRefresh = false, silent = false) => {
     if (!token) return;
-    setLoading(true);
+    if (!isPullRefresh && !silent) {
+      setLoading(true);
+    }
+    const prevSyncedRev = syncedAttendanceRevisionRef.current;
+    syncedAttendanceRevisionRef.current = attendanceRevisionRef.current;
     try {
       const headers = { Authorization: `Bearer ${token}` };
 
-      // 1. Fetch Workers (Normalize upiId & messCharge)
-      const workersPromise = fetch(`https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/workers`, { headers })
-        .then((r) => r.json())
-        .then((d) =>
-          (d.workers || []).map((w: any) => ({
-            ...w,
-            upiId: (w.upiId || w.upi_id || '').trim() || undefined,
-            messCharge: Number(w.messCharge ?? w.mess_charge ?? 0),
-          }))
-        );
+      const workersPromise = isPullRefresh ? refreshWorkers() : ensureWorkers();
+      const sitesPromise = isPullRefresh ? refreshSites() : ensureSites();
 
-      // 2. Fetch Sites
-      const sitesPromise = fetch(`https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/sites`, { headers })
-        .then((r) => r.json())
-        .then((d) => d.sites || []);
-
-      // 3. Fetch Attendance records for cycle
+      // Fetch Attendance records for cycle
       let attUrl = `https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/attendance?startDate=${startDate}&endDate=${endDate}`;
       if (selectedSiteId !== 'all') {
         attUrl += `&siteId=${selectedSiteId}`;
@@ -306,23 +322,22 @@ export function PayrollTab({ accessToken }: PayrollTabProps) {
         .then((r) => r.json())
         .then((d) => d.attendance || []);
 
-      // 4. Fetch Advances from Supabase (All records so we have both pending and deducted)
+      // Fetch Advances from Supabase (All records so we have both pending and deducted)
       const advancesPromise = fetch(`https://${projectId}.supabase.co/functions/v1/make-server-689d7d60/advances`, { headers })
         .then((r) => r.json())
         .then((d) => d.advances || []);
 
-      const [workersRes, sitesRes, attendanceRes, advancesRes] = await Promise.all([
+      const [, , attendanceRes, advancesRes] = await Promise.all([
         workersPromise,
         sitesPromise,
         attendancePromise,
         advancesPromise,
       ]);
 
-      setWorkers(workersRes);
-      setSites(sitesRes);
       setAttendanceRecords(attendanceRes);
       setAdvances(advancesRes);
     } catch (err) {
+      syncedAttendanceRevisionRef.current = prevSyncedRev;
       console.error('Error loading payroll ledger data:', err);
       Toast.show({ type: 'error', text1: 'Network Error', text2: 'Could not fetch payroll data' });
     } finally {
@@ -334,7 +349,7 @@ export function PayrollTab({ accessToken }: PayrollTabProps) {
   const handleRefresh = useCallback(() => {
     setRefreshing(true);
     loadSettlementsFromStorage();
-    loadAllPayrollData();
+    loadAllPayrollData(true);
   }, [startDate, endDate, selectedSiteId]);
 
   // ==========================================
